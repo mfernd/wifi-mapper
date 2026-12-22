@@ -19,3 +19,9 @@ just dev
 ```
 
 Run `just` to see the other commands.
+
+## Credits
+
+Built with [Svelte](https://svelte.dev), [daisyUI](https://daisyui.com) and [three.js](https://threejs.org).
+
+Disclaimer: I used AI to build this project.
