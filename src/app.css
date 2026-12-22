@@ -1,0 +1,35 @@
+@import 'tailwindcss';
+
+@plugin 'daisyui' {
+  themes:
+    light --default,
+    dark --prefersdark;
+}
+
+/* The primary colour matches the heatmap's blue. The others are dark enough to use as text. */
+@plugin 'daisyui/theme' {
+  name: 'light';
+  default: true;
+  --color-primary: #2370cd;
+  --color-primary-content: #ffffff;
+  --color-success: #006c10;
+  --color-success-content: #ffffff;
+  --color-error: #b32425;
+  --color-error-content: #ffffff;
+}
+@plugin 'daisyui/theme' {
+  name: 'dark';
+  prefersdark: true;
+  --color-primary: #6aabf1;
+  --color-primary-content: #0b1a2b;
+}
+
+:root {
+  --plan-line: color-mix(in oklab, var(--color-base-content) 12%, transparent);
+  --plan-line-strong: color-mix(in oklab, var(--color-base-content) 30%, transparent);
+  --plan-wall: color-mix(in oklab, var(--color-base-content) 75%, var(--color-base-100));
+}
+
+@utility muted {
+  @apply text-sm text-base-content/70;
+}
