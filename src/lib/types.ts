@@ -21,9 +21,13 @@ export interface Floor {
   width: number
   /** Depth on the plan, not the height of the level. */
   height: number
-  /** From this floor to the one above. */
+  /** From the floor to the ceiling. */
   levelHeight?: number
+  /** From the ceiling of the level below to this floor. */
+  floorThickness?: number
   rooms: Room[]
+  /** Pairs of ids of rooms that have no wall between them where they touch. */
+  openings?: [string, string][]
   /** Data URL of an imported plan, stretched over the whole floor. */
   image?: string
 }

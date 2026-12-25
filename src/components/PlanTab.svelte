@@ -6,10 +6,13 @@
     dragHandle,
     dragStep,
     FINEST_STEP,
+    floorThickness,
     hundredths,
+    isOpenBetween,
     levelHeight,
     MIN_ROOM,
     rectBetween,
+    sharedSide,
     snapTo,
     wallLines,
   } from '../lib/geometry'
@@ -65,6 +68,9 @@
   const floor = $derived(home.floors.find((f) => f.id === floorId) ?? home.floors[0]!)
   const below = $derived(home.floors[home.floors.indexOf(floor) - 1])
   const room = $derived(floor.rooms.find((r) => r.id === roomId))
+  const neighbours = $derived(
+    floor.rooms.filter((r) => room && r.name !== room.name && sharedSide(room, r)),
+  )
   const underlay = $derived(floor.image ? [] : (below?.rooms ?? []))
   const pixel = $derived(plan?.pixelSize() ?? 0.02)
   const step = $derived(dragStep(pixel))
@@ -182,6 +188,20 @@
     gesture = undefined
   }
 
+  function setOpen(room: Room, name: string, open: boolean) {
+    const ids = neighbours.filter((r) => r.name === name).map((r) => r.id)
+    const others = (floor.openings ?? []).filter(
+      (pair) => !(pair.includes(room.id) && ids.some((id) => pair.includes(id))),
+    )
+    const added = ids.map((id): [string, string] => [room.id, id])
+    floor.openings = open ? [...others, ...added] : others
+  }
+
+  function deleteRoom({ id }: Room) {
+    floor.rooms = floor.rooms.filter((r) => r.id !== id)
+    floor.openings = floor.openings?.filter((pair) => !pair.includes(id))
+  }
+
   function addFloor() {
     const last = home.floors.at(-1)!
     const name = home.floors.length === 1 ? 'Upstairs' : `Floor ${home.floors.length}`
@@ -242,8 +262,8 @@
         <button class="btn btn-ghost btn-sm" onclick={addFloor}>Add a floor</button>
       </div>
       <p class="muted">
-        Drag from an empty area or a wall to draw a room. Drag a room to move it, or the handles on
-        its walls and corners to resize it. One square is 1 m.
+        Drag from an empty area or a wall to draw a room. Select a room to move it, resize it, or
+        remove the wall to the next one. One square is 1 m.
       </p>
       {#key floor.id}
         <FloorPlan
@@ -363,15 +383,30 @@
               onchange={(v) => (room.y = v!)}
             />
           </div>
+          {#if neighbours.length}
+            <fieldset>
+              <legend class="mb-2 text-sm font-semibold">No wall with</legend>
+              <div class="flex flex-wrap gap-x-5 gap-y-3">
+                {#each new Set(neighbours.map((r) => r.name)) as name (name)}
+                  <label class="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      class="checkbox checkbox-sm checkbox-primary"
+                      checked={neighbours.every((r) => r.name !== name || isOpenBetween(floor, room, r))}
+                      onchange={(e) => setOpen(room, name, e.currentTarget.checked)}
+                    />
+                    {name}
+                  </label>
+                {/each}
+              </div>
+            </fieldset>
+          {/if}
           <p class="muted">
             For an L-shaped room, draw two rectangles and give them the same name.
           </p>
           <div class="card-actions">
             <button class="btn" onclick={() => (roomId = '')}>Done</button>
-            <button
-              class="btn btn-ghost text-error"
-              onclick={() => (floor.rooms = floor.rooms.filter((r) => r.id !== roomId))}
-            >
+            <button class="btn btn-ghost text-error" onclick={() => deleteRoom(room)}>
               Delete room
             </button>
           </div>
@@ -425,12 +460,22 @@
             />
           {/if}
           <NumberField
-            label="Level height (m)"
+            label="Ceiling height (m)"
             min={1}
             max={20}
             value={levelHeight(floor)}
             onchange={(v) => (floor.levelHeight = v)}
           />
+          {#if below}
+            <NumberField
+              label="Floor thickness (m)"
+              min={0.05}
+              max={5}
+              step={0.01}
+              value={floorThickness(floor)}
+              onchange={(v) => (floor.floorThickness = v)}
+            />
+          {/if}
         </div>
         {#if home.floors.length > 1}
           <div class="card-actions">

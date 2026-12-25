@@ -11,7 +11,7 @@
     type RoomRow,
   } from '../lib/analysis'
   import type { Scale } from '../lib/colour'
-  import { roomNameAt } from '../lib/geometry'
+  import { openSpaces, roomNameAt } from '../lib/geometry'
   import { renderHeat } from '../lib/heatmap'
   import { estimate, heatPoints } from '../lib/interpolate'
   import {
@@ -71,6 +71,7 @@
   function heatOf(floor: Floor, setup: Setup) {
     const samples = samplesOf(setup)
     const points = heatPoints(floor, samples, key)
+    const spaces = openSpaces(floor)
     const markers: Marker[] = samples.flatMap((s) => {
       const value = s[key]
       if (s.floorId !== floor.id || value === undefined) return []
@@ -80,7 +81,8 @@
     })
     return {
       markers,
-      valueAt: (p: { x: number; y: number }, room: string | undefined) => estimate(p, room, points),
+      valueAt: (p: { x: number; y: number }, room: string | undefined) =>
+        estimate(p, spaces.get(room ?? ''), points),
     }
   }
 

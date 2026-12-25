@@ -21,7 +21,14 @@ import {
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js'
-import { enclose, levelHeight, planBounds, wallSegments } from './geometry'
+import {
+  enclose,
+  floorThickness,
+  levelHeight,
+  openSides,
+  planBounds,
+  wallSegments,
+} from './geometry'
 import type { HeatTile } from './heatmap'
 import type { Floor, Point } from './types'
 
@@ -40,7 +47,7 @@ export interface HomeScene {
 }
 
 const WALL_THICKNESS_M = 0.1
-const SLAB_M = 0.12
+const GROUND_SLAB_M = 0.12
 const ROUTER_SPOT_M = 0.3
 const ROUTER_POLE_M = 0.8
 const ROUTER_POLE_RADIUS_M = 0.04
@@ -98,7 +105,7 @@ function buildRouter(colour: string, pin: HTMLElement): Group {
   return group
 }
 
-function buildLevel(level: Level, dark: boolean, routerPin: HTMLElement): Group {
+function buildLevel(level: Level, slabM: number, dark: boolean, routerPin: HTMLElement): Group {
   const { floor, heat, spots, router, labels } = level
   const colours = COLOURS[dark ? 'dark' : 'light']
   const height = levelHeight(floor)
@@ -111,11 +118,15 @@ function buildLevel(level: Level, dark: boolean, routerPin: HTMLElement): Group 
   const areas = floor.rooms.length ? floor.rooms : [{ x: 0, y: 0, w: floor.width, h: floor.height }]
 
   for (const { x, y, w, h } of areas) {
-    const slab = new Mesh(
-      new BoxGeometry(w, SLAB_M, h),
-      new MeshBasicMaterial({ color: colours.slab }),
+    const box = new BoxGeometry(w, slabM, h)
+    const slab = new Mesh(box, new MeshBasicMaterial({ color: colours.slab }))
+    slab.add(
+      new LineSegments(
+        new EdgesGeometry(box),
+        new LineBasicMaterial({ color: colours.ink, transparent: true, opacity: 0.35 }),
+      ),
     )
-    add(slab, x + w / 2, -SLAB_M / 2, y + h / 2)
+    add(slab, x + w / 2, -slabM / 2, y + h / 2)
   }
 
   for (const { x, y, w, h, canvas } of heat) {
@@ -129,7 +140,7 @@ function buildLevel(level: Level, dark: boolean, routerPin: HTMLElement): Group 
     add(surface, x + w / 2, 0.01, y + h / 2)
   }
 
-  for (const { from, to } of wallSegments(floor.rooms)) {
+  for (const { from, to } of wallSegments(floor.rooms, openSides(floor))) {
     const box = new BoxGeometry(
       to.x - from.x + WALL_THICKNESS_M,
       height,
@@ -245,8 +256,10 @@ export function createHomeScene(host: HTMLElement, routerPin: HTMLElement): Home
       home.position.set(-bounds.x, 0, -bounds.y)
       const size = new Vector3(bounds.w, 0, bounds.h)
       let elevation = 0
-      for (const level of levels) {
-        const group = buildLevel(level, dark, routerPin)
+      for (const [i, level] of levels.entries()) {
+        const slab = i === 0 ? GROUND_SLAB_M : floorThickness(level.floor)
+        if (i > 0) elevation += slab
+        const group = buildLevel(level, slab, dark, routerPin)
         group.position.y = elevation
         home.add(group)
         size.y = elevation + levelHeight(level.floor)

@@ -2,12 +2,17 @@ import type { Floor, Point, Rect, Room } from './types'
 
 export const MIN_ROOM = 0.5
 const DEFAULT_LEVEL_HEIGHT_M = 2.5
+const DEFAULT_FLOOR_THICKNESS_M = 0.3
 export const FINEST_STEP = 0.01
 /** From rough to exact, in metres. */
 const STEPS = [0.25, 0.1, 0.05, FINEST_STEP]
 const MIN_STEP_PX = 4
+/** Shorter contacts are corners that meet, not a shared side. */
+const MIN_SHARED_M = 0.1
 
 export const levelHeight = (floor: Floor) => floor.levelHeight ?? DEFAULT_LEVEL_HEIGHT_M
+
+export const floorThickness = (floor: Floor) => floor.floorThickness ?? DEFAULT_FLOOR_THICKNESS_M
 
 export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
 
@@ -91,6 +96,41 @@ export interface Segment {
   to: Point
 }
 
+/** The side that two rooms share, if they touch without overlapping. */
+export function sharedSide(a: Rect, b: Rect): Segment | undefined {
+  const from = { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y) }
+  const to = { x: Math.min(a.x + a.w, b.x + b.w), y: Math.min(a.y + a.h, b.y + b.h) }
+  const flat = hundredths(from.y) === hundredths(to.y) && to.x - from.x > MIN_SHARED_M
+  const upright = hundredths(from.x) === hundredths(to.x) && to.y - from.y > MIN_SHARED_M
+  return flat || upright ? { from, to } : undefined
+}
+
+export const isOpenBetween = ({ openings = [] }: Floor, a: Room, b: Room) =>
+  a.name === b.name || openings.some((pair) => pair.includes(a.id) && pair.includes(b.id))
+
+export interface Opening extends Segment {
+  rooms: [Room, Room]
+}
+
+/** The shared sides that have no wall. */
+export const openSides = (floor: Floor): Opening[] =>
+  floor.rooms.flatMap((a, i) =>
+    floor.rooms.slice(i + 1).flatMap((b) => {
+      const side = isOpenBetween(floor, a, b) && sharedSide(a, b)
+      return side ? [{ ...side, rooms: [a, b] as [Room, Room] }] : []
+    }),
+  )
+
+/** Maps each room name to its space: rooms without walls between them are in the same one. */
+export function openSpaces(floor: Floor): Map<string, string> {
+  const spaces = new Map(floor.rooms.map(({ name }) => [name, name]))
+  for (const { rooms } of openSides(floor)) {
+    const [kept, joined] = rooms.map(({ name }) => spaces.get(name)!)
+    for (const [name, space] of spaces) if (space === joined) spaces.set(name, kept!)
+  }
+  return spaces
+}
+
 type Span = [start: number, end: number]
 
 function mergeSpans(spans: Span[]): Span[] {
@@ -103,8 +143,20 @@ function mergeSpans(spans: Span[]): Span[] {
   return merged
 }
 
-/** The outlines of all rooms, with walls shared by neighbours counted once. */
-export function wallSegments(rooms: Room[]): Segment[] {
+const cutSpans = (spans: Span[], gaps: Span[]): Span[] =>
+  gaps.reduce(
+    (left, [from, to]) =>
+      left
+        .flatMap(([start, end]): Span[] => [
+          [start, Math.min(end, from)],
+          [Math.max(start, to), end],
+        ])
+        .filter(([start, end]) => hundredths(end - start) > 0),
+    spans,
+  )
+
+/** The outlines of all rooms, with shared walls counted once and `openings` left out. */
+export function wallSegments(rooms: Room[], openings: Segment[] = []): Segment[] {
   const rows = new Map<number, Span[]>()
   const columns = new Map<number, Span[]>()
   const add = (lines: Map<number, Span[]>, at: number, span: Span) => {
@@ -117,12 +169,23 @@ export function wallSegments(rooms: Room[]): Segment[] {
     add(columns, x, [y, y + h])
     add(columns, x + w, [y, y + h])
   }
+  const gaps = (y: number): Span[] =>
+    openings.flatMap(({ from, to }) =>
+      hundredths(from.y) === y && hundredths(to.y) === y ? [[from.x, to.x]] : [],
+    )
+  const gapsUpright = (x: number): Span[] =>
+    openings.flatMap(({ from, to }) =>
+      hundredths(from.x) === x && hundredths(to.x) === x ? [[from.y, to.y]] : [],
+    )
   return [
     ...[...rows].flatMap(([y, spans]) =>
-      mergeSpans(spans).map(([a, b]) => ({ from: { x: a, y }, to: { x: b, y } })),
+      cutSpans(mergeSpans(spans), gaps(y)).map(([a, b]) => ({ from: { x: a, y }, to: { x: b, y } })),
     ),
     ...[...columns].flatMap(([x, spans]) =>
-      mergeSpans(spans).map(([a, b]) => ({ from: { x, y: a }, to: { x, y: b } })),
+      cutSpans(mergeSpans(spans), gapsUpright(x)).map(([a, b]) => ({
+        from: { x, y: a },
+        to: { x, y: b },
+      })),
     ),
   ]
 }

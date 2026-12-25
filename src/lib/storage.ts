@@ -27,6 +27,10 @@ const isOptional = (v: unknown, check: (v: unknown) => boolean) => v === undefin
 const isPlaced = (v: Record<string, unknown>) => isNumber(v.x) && isNumber(v.y)
 const isNamed = (v: Record<string, unknown>) => isText(v.id) && isText(v.name)
 
+const isPairs = (v: unknown) =>
+  Array.isArray(v) &&
+  v.every((pair) => Array.isArray(pair) && pair.length === 2 && pair.every(isText))
+
 const isRoom = (v: unknown) =>
   isObject(v) && isNamed(v) && isPlaced(v) && isSize(v.w) && isSize(v.h)
 
@@ -36,8 +40,10 @@ const isFloor = (v: unknown) =>
   isSize(v.width) &&
   isSize(v.height) &&
   isOptional(v.levelHeight, isSize) &&
+  isOptional(v.floorThickness, isSize) &&
   Array.isArray(v.rooms) &&
   v.rooms.every(isRoom) &&
+  isOptional(v.openings, isPairs) &&
   isOptional(v.image, (image) => isText(image) && image.startsWith('data:image/'))
 
 const isSetup = (v: unknown) =>

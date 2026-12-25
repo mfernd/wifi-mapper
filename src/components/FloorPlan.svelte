@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
-  import { clamp, distance, planBounds } from '../lib/geometry'
+  import { clamp, distance, openSides, planBounds, wallSegments } from '../lib/geometry'
   import type { HeatTile } from '../lib/heatmap'
   import type { Floor, Point, Rect, Room } from '../lib/types'
   import RouterIcon from './RouterIcon.svelte'
@@ -83,6 +83,9 @@
     w: width * px,
     h: height * px,
   })
+
+  const openings = $derived(openSides(floor))
+  const walls = $derived(wallSegments(floor.rooms, openings))
 
   const client = (event: MouseEvent): Point => ({ x: event.clientX, y: event.clientY })
 
@@ -242,15 +245,23 @@
         stroke-width={px}
       />
     {/each}
+    {#each openings as { from, to, rooms: [a, b] }, i (i)}
+      {#if a.name !== b.name}
+        <line
+          class="opening"
+          x1={from.x}
+          y1={from.y}
+          x2={to.x}
+          y2={to.y}
+          stroke-width={px}
+          stroke-dasharray="{4 * px} {5 * px}"
+        />
+      {/if}
+    {/each}
+    {#each walls as { from, to }, i (i)}
+      <line class="wall" x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke-width={2 * px} />
+    {/each}
     {#each floor.rooms as room (room.id)}
-      <rect
-        class="room"
-        x={room.x}
-        y={room.y}
-        width={room.w}
-        height={room.h}
-        stroke-width={2 * px}
-      />
       {#if fits(room)}
         <text
           class="halo"
@@ -317,9 +328,12 @@
   .gridlines {
     stroke: var(--plan-line);
   }
-  .room {
-    fill: none;
+  .wall {
     stroke: var(--plan-wall);
+    stroke-linecap: square;
+  }
+  .opening {
+    stroke: var(--plan-line-strong);
   }
   .underlay {
     fill: none;

@@ -6,16 +6,19 @@ import {
   dragStep,
   hundredths,
   MIN_ROOM,
+  openSides,
+  openSpaces,
   planBounds,
+  sharedSide,
   snapTo,
   wallLines,
   wallSegments,
 } from './geometry'
-import { estimate, type HeatPoint } from './interpolate'
+import { estimate, heatPoints, type HeatPoint } from './interpolate'
 import { classifyChange, formatValue, metricDomain, scaleMiddle, scalePosition } from './metrics'
 import { parseHome } from './storage'
 
-const point = (x: number, value: number, room = 'A'): HeatPoint => ({ x, y: 0, value, room })
+const point = (x: number, value: number, space = 'A'): HeatPoint => ({ x, y: 0, value, space })
 
 describe('estimate', () => {
   it('matches a measurement at its own position', () => {
@@ -93,6 +96,13 @@ describe('parseHome', () => {
   it.each([
     ['broken JSON', '{'],
     ['another file', '{"name":"x"}'],
+    [
+      'a broken opening',
+      JSON.stringify({
+        ...exampleHome(),
+        floors: [{ ...exampleHome().floors[0], openings: [['a']] }],
+      }),
+    ],
     ['no floors', JSON.stringify({ ...exampleHome(), floors: [] })],
     [
       'a remote image',
@@ -208,5 +218,73 @@ describe('planBounds', () => {
       { x: 9, y: 6, w: 5, h: 4 },
     ]
     expect(planBounds(floor!, rooms)).toEqual({ x: -2, y: 0, w: 16, h: 10 })
+  })
+})
+
+describe('rooms without a wall between them', () => {
+  const [example] = exampleHome().floors
+  const room = (name: string) => example!.rooms.find((r) => r.name === name)!
+  const floor = {
+    ...example!,
+    openings: [[room('Living room').id, room('Kitchen').id]] as [string, string][],
+  }
+
+  it('finds the side that two rooms share', () => {
+    expect(sharedSide(room('Living room'), room('Kitchen'))).toEqual({
+      from: { x: 6, y: 0 },
+      to: { x: 6, y: 3.5 },
+    })
+    expect(sharedSide(room('Living room'), room('Office'))).toEqual({
+      from: { x: 0, y: 5 },
+      to: { x: 4, y: 5 },
+    })
+  })
+
+  it('ignores rooms that are apart, overlap or only meet at a corner', () => {
+    const base = { x: 0, y: 0, w: 2, h: 2 }
+    expect(sharedSide(base, { x: 2.1, y: 0, w: 2, h: 2 })).toBeUndefined()
+    expect(sharedSide(base, { x: 1, y: 1, w: 2, h: 2 })).toBeUndefined()
+    expect(sharedSide(base, { x: 2, y: 2, w: 2, h: 2 })).toBeUndefined()
+  })
+
+  it('leaves the open side out of the walls, and keeps the rest of that line', () => {
+    const upright = (openings = openSides(floor)) =>
+      wallSegments(floor.rooms, openings).filter(({ from, to }) => from.x === 6 && to.x === 6)
+    expect(upright([])).toEqual([{ from: { x: 6, y: 0 }, to: { x: 6, y: 5 } }])
+    expect(upright()).toEqual([{ from: { x: 6, y: 3.5 }, to: { x: 6, y: 5 } }])
+  })
+
+  it('opens the two halves of an L-shaped room', () => {
+    const rooms = [
+      { id: 'a', name: 'Landing', x: 0, y: 0, w: 3, h: 2 },
+      { id: 'b', name: 'Landing', x: 2, y: 2, w: 1, h: 1 },
+    ]
+    expect(openSides({ ...example!, rooms })).toHaveLength(1)
+  })
+
+  it('joins rooms into one space, also through a third room', () => {
+    const openings = [...floor.openings, [room('Hall').id, room('Kitchen').id]]
+    const spaces = openSpaces({ ...floor, openings: openings as [string, string][] })
+    expect(spaces.get('Hall')).toBe(spaces.get('Living room'))
+    expect(spaces.get('Kitchen')).toBe(spaces.get('Living room'))
+    expect(spaces.get('Garage')).toBe('Garage')
+  })
+
+  it('no longer counts a wall between their measurements', () => {
+    const home = exampleHome()
+    const sample = { ...home.samples[0]!, floorId: floor.id }
+    const samples = [
+      { ...sample, x: 5, y: 1, down: 100 },
+      { ...sample, x: 7, y: 1, down: 0 },
+    ]
+    const middle = (plan: typeof example) =>
+      estimate({ x: 6, y: 1 }, openSpaces(plan!).get('Living room'), heatPoints(plan!, samples, 'down'))
+    expect(middle(floor)).toBeCloseTo(50)
+    expect(middle(example)).toBeGreaterThan(80)
+  })
+
+  it('survives an export', () => {
+    const home = { ...exampleHome(), floors: [floor] }
+    expect(parseHome(JSON.stringify(home)).floors[0]!.openings).toEqual(floor.openings)
   })
 })

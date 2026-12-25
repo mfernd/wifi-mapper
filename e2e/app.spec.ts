@@ -65,16 +65,16 @@ async function expectRoom(page: Page, room: Record<'left' | 'top' | 'width' | 'd
   await expect(card.getByLabel('Depth (m)')).toHaveValue(String(room.depth))
 }
 
-/** Checks that no room is cut off by the edges of the plan. */
-async function expectAllRoomsShown(page: Page, count: number) {
+/** Checks that no wall is cut off by the edges of the plan. */
+async function expectAllWallsShown(page: Page, count: number) {
   const plan = page.locator('svg[role=group]').first()
-  await expect(plan.locator('.room')).toHaveCount(count)
+  await expect(plan.locator('.wall')).toHaveCount(count)
   await expect
     .poll(() =>
       plan.evaluate((svg) => {
         const outer = svg.getBoundingClientRect()
-        return [...svg.querySelectorAll('.room')].every((room) => {
-          const box = room.getBoundingClientRect()
+        return [...svg.querySelectorAll('.wall')].every((wall) => {
+          const box = wall.getBoundingClientRect()
           return (
             box.left >= outer.left - 1 &&
             box.right <= outer.right + 1 &&
@@ -195,10 +195,17 @@ test('shows the levels in 3D, with the values of the table', async ({ page }) =>
   await page.goto('/')
   await page.getByRole('button', { name: 'See an example' }).click()
   await page.getByRole('button', { name: '1. Draw your home' }).click()
-  const height = page.getByLabel('Level height (m)')
+  const height = page.getByLabel('Ceiling height (m)')
+  const thickness = page.getByLabel('Floor thickness (m)')
   await expect(height).toHaveValue('2.5')
   await height.fill('3')
   await height.press('Tab')
+  await expect(thickness).toHaveCount(0)
+  await page.getByRole('button', { name: 'Upstairs' }).click()
+  await expect(height).toHaveValue('2.5')
+  await thickness.fill('0.43')
+  await thickness.press('Tab')
+  await expect(thickness).toHaveValue('0.43')
 
   await page.getByRole('button', { name: '3. Results' }).click()
   await page.getByRole('button', { name: '3D' }).click()
@@ -314,7 +321,7 @@ test('shows, reaches and draws rooms outside the base map', async ({ page }) => 
   await dragMetres(page, [1, 1], [4, 3])
   await roomCard(page).getByLabel('Width (m)').fill('14')
   await roomCard(page).getByLabel('Width (m)').press('Tab')
-  await expectAllRoomsShown(page, 1)
+  await expectAllWallsShown(page, 4)
 
   const showAll = page.getByRole('button', { name: 'Show all' })
   await expect(showAll).toBeDisabled()
@@ -336,16 +343,16 @@ test('shows, reaches and draws rooms outside the base map', async ({ page }) => 
   await dragMetres(page, [-3, -2], [-1, 2])
   await expectRoom(page, { left: -3, top: -2, width: 2, depth: 4 })
   await showAll.click()
-  await expectAllRoomsShown(page, 2)
+  await expectAllWallsShown(page, 8)
 
   await page.getByRole('button', { name: '2. Measure' }).click()
-  await expectAllRoomsShown(page, 2)
+  await expectAllWallsShown(page, 8)
   const spot = await onScreen(page, -2, -1)
   await page.mouse.click(spot.x, spot.y)
   await expect(page.getByRole('heading', { name: 'Room 2' })).toBeVisible()
   await page.getByRole('button', { name: 'No connection here' }).click()
   await page.getByRole('button', { name: '3. Results' }).click()
-  await expectAllRoomsShown(page, 2)
+  await expectAllWallsShown(page, 8)
   expect(errors).toEqual([])
 })
 
@@ -427,4 +434,37 @@ test('places one wall at a time, against its neighbours or to the centimetre', a
   await expect(page.getByText('Zoom in for finer steps')).toHaveCount(0)
   await dragMetres(page, [2, 5.75], [1.93, 5.75])
   await expectRoom(page, { left: 1.93, top: 5, width: 2.2, depth: 1.5 })
+})
+
+test('removes the wall between two rooms of one open space', async ({ page }) => {
+  await page.goto('/')
+  await dragMetres(page, [1, 1], [4, 3])
+  await roomCard(page).getByLabel('Name').fill('Living room')
+  await expect(roomCard(page).getByRole('group', { name: 'No wall with' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Done' }).click()
+  await dragMetres(page, [4, 1.4], [7, 3])
+  await roomCard(page).getByLabel('Name').fill('Kitchen')
+
+  const walls = page.locator('svg .wall')
+  const openings = page.locator('svg .opening')
+  const open = roomCard(page).getByRole('checkbox', { name: 'Living room' })
+  await expect(walls).toHaveCount(6)
+  await expect(openings).toHaveCount(0)
+  await open.check()
+  await expect(openings).toHaveCount(1)
+
+  await page.waitForTimeout(500)
+  await page.reload()
+  await page.getByRole('button', { name: '1. Draw your home' }).click()
+  await expect(openings).toHaveCount(1)
+  await page.getByRole('button', { name: 'Living room' }).click()
+  const kitchen = roomCard(page).getByRole('checkbox', { name: 'Kitchen' })
+  await expect(kitchen).toBeChecked()
+  await kitchen.uncheck()
+  await expect(openings).toHaveCount(0)
+  await kitchen.check()
+
+  await page.getByRole('button', { name: 'Delete room' }).click()
+  await expect(openings).toHaveCount(0)
+  await expect(walls).toHaveCount(4)
 })
