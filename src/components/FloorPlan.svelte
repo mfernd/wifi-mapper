@@ -116,6 +116,9 @@
     shift(centre, centre, scale)
   }
 
+  /** The size of one CSS pixel in metres. */
+  export const pixelSize = () => px
+
   export function showAll() {
     view = undefined
   }

@@ -1,8 +1,11 @@
 import type { Floor, Point, Rect, Room } from './types'
 
-export const GRID = 0.25
 export const MIN_ROOM = 0.5
 const DEFAULT_LEVEL_HEIGHT_M = 2.5
+export const FINEST_STEP = 0.01
+/** From rough to exact, in metres. */
+const STEPS = [0.25, 0.1, 0.05, FINEST_STEP]
+const MIN_STEP_PX = 4
 
 export const levelHeight = (floor: Floor) => floor.levelHeight ?? DEFAULT_LEVEL_HEIGHT_M
 
@@ -14,13 +17,23 @@ export const clamp = (value: number, min: number, max: number) =>
 /** Drops the noise of sums such as 8.94 − 5.25, and anything finer than 1 cm. */
 export const hundredths = (value: number) => Math.round(value * 100) / 100
 
-export const snap = (value: number) => Math.round(value / GRID) * GRID
+/** The finest step that a hand can still aim at, when one CSS pixel is `px` metres. */
+export const dragStep = (px: number) =>
+  STEPS.findLast((step) => step >= px * MIN_STEP_PX) ?? STEPS[0]!
 
-/** The nearest grid line, or one of the `edges` when it is closer. */
-export const snapTo = (value: number, edges: number[]) =>
-  [snap(value), ...edges].reduce((best, line) =>
-    Math.abs(line - value) < Math.abs(best - value) ? line : best,
-  )
+/** The nearest of `lines` within `reach`, or else the nearest multiple of `step`. */
+export function snapTo(value: number, step: number, lines: number[], reach: number): number {
+  const away = (line: number) => Math.abs(line - value)
+  const line = lines.toSorted((a, b) => away(a) - away(b))[0]
+  const caught = line !== undefined && away(line) <= reach
+  return hundredths(caught ? line : Math.round(value / step) * step)
+}
+
+/** The positions of all vertical walls in `x`, and of all horizontal ones in `y`. */
+export const wallLines = (rects: Rect[]) => ({
+  x: rects.flatMap((r) => [r.x, r.x + r.w]),
+  y: rects.flatMap((r) => [r.y, r.y + r.h]),
+})
 
 /** `inset` leaves out a band of that width along the sides. */
 export const contains = ({ x, y, w, h }: Rect, p: Point, inset = 0) =>
@@ -34,27 +47,26 @@ export function rectBetween(a: Point, b: Point): Rect {
   return {
     x: Math.min(a.x, b.x),
     y: Math.min(a.y, b.y),
-    w: Math.abs(a.x - b.x),
-    h: Math.abs(a.y - b.y),
+    w: hundredths(Math.abs(a.x - b.x)),
+    h: hundredths(Math.abs(a.y - b.y)),
   }
 }
 
-export const snapToFloor = (floor: Floor, p: Point): Point => ({
-  x: snapTo(p.x, [0, floor.width]),
-  y: snapTo(p.y, [0, floor.height]),
-})
-
-function dragSide(start: number, size: number, isEnd: boolean, to: number) {
+function dragSide(start: number, size: number, handle: number, to: number) {
   const end = start + size
-  if (isEnd) return { start, size: Math.max(MIN_ROOM, to - start) }
+  if (handle === 0.5) return { start, size }
+  if (handle === 1) return { start, size: hundredths(Math.max(MIN_ROOM, to - start)) }
   const moved = Math.min(to, end - MIN_ROOM)
-  return { start: moved, size: end - moved }
+  return { start: moved, size: hundredths(end - moved) }
 }
 
-/** Moves the corner at (0 or 1, 0 or 1) to `p`, while the opposite corner stays in place. */
-export function dragCorner(rect: Rect, corner: Point, p: Point): Rect {
-  const across = dragSide(rect.x, rect.w, corner.x === 1, p.x)
-  const down = dragSide(rect.y, rect.h, corner.y === 1, p.y)
+/**
+ * Moves one wall or corner of `rect` to `p`, while the opposite one stays in place. `handle` is
+ * its position from 0 to 1 across and down, so (1, 0.5) is the right wall.
+ */
+export function dragHandle(rect: Rect, handle: Point, p: Point): Rect {
+  const across = dragSide(rect.x, rect.w, handle.x, p.x)
+  const down = dragSide(rect.y, rect.h, handle.y, p.y)
   return { x: across.start, y: down.start, w: across.size, h: down.size }
 }
 

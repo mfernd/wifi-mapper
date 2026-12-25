@@ -301,8 +301,8 @@ test('places the origin of a room by its corners, its position or a wall', async
   await expectRoom(page, { left: 2.5, top: 1, width: 3, depth: 3.5 })
 
   // Just inside the right wall of the first room, which ends at 5.5 m.
-  await dragMetres(page, [5.45, 2.5], [8, 4])
-  await expectRoom(page, { left: 5.5, top: 2.5, width: 2.5, depth: 1.5 })
+  await dragMetres(page, [5.45, 3.5], [8, 5])
+  await expectRoom(page, { left: 5.5, top: 3.5, width: 2.5, depth: 1.5 })
   await dragMetres(page, [4, 2], [5, 3])
   await expectRoom(page, { left: 3.5, top: 2, width: 3, depth: 3.5 })
 })
@@ -333,8 +333,8 @@ test('shows, reaches and draws rooms outside the base map', async ({ page }) => 
   await showAll.click()
   await expect(showAll).toBeDisabled()
   for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Zoom out' }).click()
-  await dragMetres(page, [-3, -2], [-1, 0.5])
-  await expectRoom(page, { left: -3, top: -2, width: 2, depth: 2.5 })
+  await dragMetres(page, [-3, -2], [-1, 2])
+  await expectRoom(page, { left: -3, top: -2, width: 2, depth: 4 })
   await showAll.click()
   await expectAllRoomsShown(page, 2)
 
@@ -393,4 +393,38 @@ test('moves and zooms with two fingers without changing a room', async ({ page, 
   await expectRoom(page, { left: 1, top: 1, width: 4, depth: 4 })
   const zoomed = (await onScreen(page, 3, 4)).y - (await onScreen(page, 3, 2)).y
   expect(zoomed).toBeGreaterThan((b.y - a.y) * 1.3)
+})
+
+test('places one wall at a time, against its neighbours or to the centimetre', async ({ page }) => {
+  await page.goto('/')
+  await dragMetres(page, [1, 1], [4, 3])
+  await roomCard(page).getByLabel('Width (m)').fill('3.13')
+  await roomCard(page).getByLabel('Width (m)').press('Tab')
+  await dragMetres(page, [5, 4], [8, 6])
+  await expectRoom(page, { left: 5, top: 4, width: 3, depth: 2 })
+
+  // The first room ends at 4.13 m, which is on no step.
+  await dragMetres(page, [5, 5], [4.17, 5.6])
+  await expectRoom(page, { left: 4.13, top: 4, width: 3.87, depth: 2 })
+  await dragMetres(page, [6.065, 4], [6.5, 3.04])
+  await expectRoom(page, { left: 4.13, top: 3, width: 3.87, depth: 3 })
+
+  // The left wall is on no step either, and stays there while the corner goes down.
+  await dragMetres(page, [4.13, 6], [4.15, 7])
+  await expectRoom(page, { left: 4.13, top: 3, width: 3.87, depth: 4 })
+
+  // Drawing from that wall starts exactly on it.
+  await page.getByRole('button', { name: 'Done' }).click()
+  await dragMetres(page, [4.1, 5], [2, 6.5])
+  await expectRoom(page, { left: 2, top: 5, width: 2.13, depth: 1.5 })
+
+  await expect(page.getByText(/in steps of (10|25) cm/)).toBeVisible()
+  await page.getByRole('button', { name: 'Move map' }).click()
+  await dragMetres(page, [2, 5.75], [5, 4])
+  await page.getByRole('button', { name: 'Move map' }).click()
+  for (let i = 0; i < 12; i++) await page.getByRole('button', { name: 'Zoom in' }).click()
+  await expect(page.getByText(/in steps of 1 cm/)).toBeVisible()
+  await expect(page.getByText('Zoom in for finer steps')).toHaveCount(0)
+  await dragMetres(page, [2, 5.75], [1.93, 5.75])
+  await expectRoom(page, { left: 1.93, top: 5, width: 2.2, depth: 1.5 })
 })

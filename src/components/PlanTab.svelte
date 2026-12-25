@@ -3,14 +3,15 @@
   import {
     clamp,
     contains,
-    dragCorner,
-    GRID,
+    dragHandle,
+    dragStep,
+    FINEST_STEP,
     hundredths,
     levelHeight,
     MIN_ROOM,
     rectBetween,
     snapTo,
-    snapToFloor,
+    wallLines,
   } from '../lib/geometry'
   import { newId } from '../lib/id'
   import { readPlanImage } from '../lib/image'
@@ -20,18 +21,35 @@
   import FloorTabs from './FloorTabs.svelte'
   import NumberField from './NumberField.svelte'
 
+  /** `x` and `y` go from 0 to 1 across and down a room. The other sizes are in CSS pixels. */
+  interface Handle extends Point {
+    width: number
+    height: number
+    /** Extra room around the handle to press on. */
+    padding: number
+    cursor: string
+  }
+
   type Gesture =
     | { kind: 'draw'; from: Point; to: Point }
-    | { kind: 'move'; room: Room; grab: Point }
-    | { kind: 'resize'; room: Room; corner: Point; from: Rect }
+    | { kind: 'move'; room: Room; from: Rect; grab: Point }
+    | { kind: 'resize'; room: Room; from: Rect; grab: Point; handle: Handle }
 
-  const HANDLE_PX = 22
-  const CORNERS: Point[] = [
-    { x: 0, y: 0 },
-    { x: 1, y: 0 },
-    { x: 0, y: 1 },
-    { x: 1, y: 1 },
+  const corner = { width: 22, height: 22, padding: 0 }
+  const HANDLES: Handle[] = [
+    { x: 0.5, y: 0, width: 28, height: 11, padding: 5, cursor: 'ns-resize' },
+    { x: 0.5, y: 1, width: 28, height: 11, padding: 5, cursor: 'ns-resize' },
+    { x: 0, y: 0.5, width: 11, height: 28, padding: 5, cursor: 'ew-resize' },
+    { x: 1, y: 0.5, width: 11, height: 28, padding: 5, cursor: 'ew-resize' },
+    { x: 0, y: 0, ...corner, cursor: 'nwse-resize' },
+    { x: 1, y: 1, ...corner, cursor: 'nwse-resize' },
+    { x: 1, y: 0, ...corner, cursor: 'nesw-resize' },
+    { x: 0, y: 1, ...corner, cursor: 'nesw-resize' },
   ]
+  /** Shorter walls only have handles on their corners. */
+  const MIN_WALL_PX = 56
+  /** A wall this close to another one lines up with it. */
+  const MAGNET_PX = 6
   /** How far a room can lie from the origin of its floor. */
   const FARTHEST_M = 200
   const EXAMPLE_WIDTH_M = 11
@@ -47,9 +65,26 @@
   const floor = $derived(home.floors.find((f) => f.id === floorId) ?? home.floors[0]!)
   const below = $derived(home.floors[home.floors.indexOf(floor) - 1])
   const room = $derived(floor.rooms.find((r) => r.id === roomId))
+  const underlay = $derived(floor.image ? [] : (below?.rooms ?? []))
+  const pixel = $derived(plan?.pixelSize() ?? 0.02)
+  const step = $derived(dragStep(pixel))
   const draft = $derived(
     gesture?.kind === 'draw' ? rectBetween(gesture.from, gesture.to) : undefined,
   )
+  /** The new size, shown just inside the wall or corner being dragged. */
+  const sizing = $derived.by(() => {
+    let rect = draft
+    let side: Point = { x: 1, y: 1 }
+    if (gesture?.kind === 'resize') {
+      rect = gesture.room
+      side = gesture.handle
+    } else if (gesture?.kind === 'draw') {
+      side = { x: gesture.to.x < gesture.from.x ? 0 : 1, y: gesture.to.y < gesture.from.y ? 0 : 1 }
+    }
+    if (!rect) return
+    const { x, y, w, h } = rect
+    return { x: x + side.x * w, y: y + side.y * h, w, h, side }
+  })
 
   function addRoom(shape: Rect) {
     const id = newId()
@@ -60,26 +95,46 @@
     roomId = id
   }
 
+  /** The walls to line up with: those of the floor, of the level below and of the other rooms. */
+  const linesAround = (changing?: Room) =>
+    wallLines([
+      { x: 0, y: 0, w: floor.width, h: floor.height },
+      ...underlay,
+      ...floor.rooms.filter((r) => r.id !== changing?.id),
+    ])
+
+  const snapPoint = (p: Point, lines: { x: number[]; y: number[] }): Point => ({
+    x: snapTo(p.x, step, lines.x, MAGNET_PX * pixel),
+    y: snapTo(p.y, step, lines.y, MAGNET_PX * pixel),
+  })
+
   function startGesture(p: Point, event: PointerEvent) {
     if (event.button !== 0) return
     const selected = roomId
-    const corner = CORNERS[Number((event.target as SVGElement).dataset.corner)]
+    const handle = HANDLES[Number((event.target as SVGElement).dataset.handle)]
     // A press close to a wall draws the next room from that wall.
-    const hit = corner ? room : floor.rooms.findLast((r) => contains(r, p, GRID / 2))
+    const hit = handle ? room : floor.rooms.findLast((r) => contains(r, p, MAGNET_PX * pixel))
     if (!hit) {
-      const from = snapToFloor(floor, p)
+      const from = snapPoint(p, linesAround())
       roomId = ''
       gesture = { kind: 'draw', from, to: from }
       undoGesture = () => (roomId = selected)
       return
     }
     const { x, y, w, h } = hit
+    const from = { x, y, w, h }
     roomId = hit.id
-    gesture = corner
-      ? { kind: 'resize', room: hit, corner, from: { x, y, w, h } }
-      : { kind: 'move', room: hit, grab: { x: p.x - x, y: p.y - y } }
+    gesture = handle
+      ? {
+          kind: 'resize',
+          room: hit,
+          from,
+          grab: { x: p.x - x - handle.x * w, y: p.y - y - handle.y * h },
+          handle,
+        }
+      : { kind: 'move', room: hit, from, grab: { x: p.x - x, y: p.y - y } }
     undoGesture = () => {
-      Object.assign(hit, { x, y, w, h })
+      Object.assign(hit, from)
       roomId = selected
     }
   }
@@ -87,31 +142,37 @@
   function continueGesture(p: Point, _event: PointerEvent, limits?: Rect) {
     if (!gesture) return
     if (gesture.kind === 'draw') {
-      gesture.to = snapToFloor(floor, p)
-    } else if (gesture.kind === 'move') {
-      const { room, grab } = gesture
-      let x = p.x - grab.x
-      let y = p.y - grab.y
-      if (limits) {
-        x = clamp(x, limits.x, limits.x + limits.w - room.w)
-        y = clamp(y, limits.y, limits.y + limits.h - room.h)
-      }
-      room.x = snapTo(x, [0, floor.width - room.w])
-      room.y = snapTo(y, [0, floor.height - room.h])
+      gesture.to = snapPoint(p, linesAround())
+      return
+    }
+    const { room, from, grab } = gesture
+    const lines = linesAround(room)
+    const to = { x: p.x - grab.x, y: p.y - grab.y }
+    const size = gesture.kind === 'move' ? from : { w: 0, h: 0 }
+    if (limits) {
+      to.x = clamp(to.x, limits.x, limits.x + limits.w - size.w)
+      to.y = clamp(to.y, limits.y, limits.y + limits.h - size.h)
+    }
+    // Moves and corners also hold on to where they were, to follow one direction without the other.
+    if (gesture.kind === 'move') {
+      lines.x.push(...lines.x.map((x) => x - size.w), from.x)
+      lines.y.push(...lines.y.map((y) => y - size.h), from.y)
+      Object.assign(room, snapPoint(to, lines))
     } else {
-      const { room, corner, from } = gesture
-      Object.assign(room, dragCorner(from, corner, snapToFloor(floor, p)))
+      const { handle } = gesture
+      if (handle.x !== 0.5 && handle.y !== 0.5) {
+        lines.x.push(from.x + handle.x * from.w)
+        lines.y.push(from.y + handle.y * from.h)
+      }
+      Object.assign(room, dragHandle(from, handle, snapPoint(to, lines)))
     }
   }
 
   function endGesture() {
     if (gesture?.kind === 'draw' && draft) {
       const { from } = gesture
-      if (draft.w >= MIN_ROOM && draft.h >= MIN_ROOM) {
-        addRoom(draft)
-      } else if (!draft.w && !draft.h) {
-        roomId = floor.rooms.findLast((r) => contains(r, from))?.id ?? ''
-      }
+      if (draft.w >= MIN_ROOM && draft.h >= MIN_ROOM) addRoom(draft)
+      else roomId = floor.rooms.findLast((r) => contains(r, from))?.id ?? ''
     }
     gesture = undefined
   }
@@ -181,15 +242,15 @@
         <button class="btn btn-ghost btn-sm" onclick={addFloor}>Add a floor</button>
       </div>
       <p class="muted">
-        Drag from an empty area or a wall to draw a room. Drag a room to move it, or a corner to
-        resize it. One square is 1 m.
+        Drag from an empty area or a wall to draw a room. Drag a room to move it, or the handles on
+        its walls and corners to resize it. One square is 1 m.
       </p>
       {#key floor.id}
         <FloorPlan
           bind:this={plan}
           {floor}
           label="Plan of {floor.name}"
-          underlay={floor.image ? [] : below?.rooms}
+          {underlay}
           showGrid
           movable
           cursor="crosshair"
@@ -208,17 +269,23 @@
                 height={room.h}
                 stroke-width={3 * px}
               />
-              {#each CORNERS as corner, i (i)}
-                <rect
-                  data-corner={i}
-                  class={['handle', { rising: corner.x !== corner.y }]}
-                  x={room.x + corner.x * room.w - (HANDLE_PX / 2) * px}
-                  y={room.y + corner.y * room.h - (HANDLE_PX / 2) * px}
-                  width={HANDLE_PX * px}
-                  height={HANDLE_PX * px}
-                  rx={5 * px}
-                  stroke-width={2 * px}
-                />
+              {#each HANDLES as { x, y, width, height, padding, cursor }, i (i)}
+                {#if (x !== 0.5 || room.w >= MIN_WALL_PX * px) && (y !== 0.5 || room.h >= MIN_WALL_PX * px)}
+                  <g
+                    style:cursor
+                    transform="translate({room.x + x * room.w} {room.y + y * room.h}) scale({px})"
+                  >
+                    <rect class="handle" x={-width / 2} y={-height / 2} {width} {height} rx="5" />
+                    <rect
+                      data-handle={i}
+                      class="grip"
+                      x={-width / 2 - padding}
+                      y={-height / 2 - padding}
+                      width={width + 2 * padding}
+                      height={height + 2 * padding}
+                    />
+                  </g>
+                {/if}
               {/each}
             {/if}
             {#if draft}
@@ -230,13 +297,26 @@
                 height={draft.h}
                 stroke-width={2 * px}
               />
-              <text class="size" x={draft.x + 6 * px} y={draft.y + 18 * px} font-size={13 * px}>
-                {hundredths(draft.w)} × {hundredths(draft.h)} m
+            {/if}
+            {#if sizing}
+              <text
+                class="size"
+                x={sizing.x + (1 - 2 * sizing.side.x) * 20 * px}
+                y={sizing.y + (5 + (1 - 2 * sizing.side.y) * 26) * px}
+                font-size={13 * px}
+                stroke-width={4 * px}
+                text-anchor={['start', 'middle', 'end'][sizing.side.x * 2]}
+              >
+                {hundredths(sizing.w)} × {hundredths(sizing.h)} m
               </text>
             {/if}
           {/snippet}
         </FloorPlan>
       {/key}
+      <p class="muted">
+        Walls line up with nearby walls, or move in steps of {hundredths(step * 100)} cm.
+        {#if step > FINEST_STEP}Zoom in for finer steps.{/if}
+      </p>
     </div>
   </section>
 
@@ -254,6 +334,7 @@
               label="Width (m)"
               min={MIN_ROOM}
               max={200}
+              step={0.01}
               value={room.w}
               onchange={(v) => (room.w = v!)}
             />
@@ -261,6 +342,7 @@
               label="Depth (m)"
               min={MIN_ROOM}
               max={200}
+              step={0.01}
               value={room.h}
               onchange={(v) => (room.h = v!)}
             />
@@ -268,6 +350,7 @@
               label="From left (m)"
               min={-FARTHEST_M}
               max={FARTHEST_M}
+              step={0.01}
               value={room.x}
               onchange={(v) => (room.x = v!)}
             />
@@ -275,6 +358,7 @@
               label="From top (m)"
               min={-FARTHEST_M}
               max={FARTHEST_M}
+              step={0.01}
               value={room.y}
               onchange={(v) => (room.y = v!)}
             />
@@ -400,10 +484,10 @@
   .handle {
     fill: var(--color-base-100);
     stroke: var(--color-primary);
-    cursor: nwse-resize;
+    stroke-width: 2;
   }
-  .rising {
-    cursor: nesw-resize;
+  .grip {
+    fill: transparent;
   }
   .draft {
     fill: var(--color-primary);
@@ -412,5 +496,10 @@
   }
   .size {
     fill: var(--color-base-content);
+    stroke: var(--color-base-100);
+    paint-order: stroke;
+    stroke-linejoin: round;
+    font-weight: 600;
+    pointer-events: none;
   }
 </style>

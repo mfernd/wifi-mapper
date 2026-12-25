@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { colourAt } from './colour'
 import { exampleHome } from './example'
-import { dragCorner, hundredths, MIN_ROOM, planBounds, snapTo, wallSegments } from './geometry'
+import {
+  dragHandle,
+  dragStep,
+  hundredths,
+  MIN_ROOM,
+  planBounds,
+  snapTo,
+  wallLines,
+  wallSegments,
+} from './geometry'
 import { estimate, type HeatPoint } from './interpolate'
 import { classifyChange, formatValue, metricDomain, scaleMiddle, scalePosition } from './metrics'
 import { parseHome } from './storage'
@@ -116,7 +125,7 @@ describe('wallSegments', () => {
   })
 })
 
-describe('dragCorner', () => {
+describe('dragHandle', () => {
   const rect = { x: 2, y: 1, w: 4, h: 3 }
 
   it.each([
@@ -125,11 +134,20 @@ describe('dragCorner', () => {
     ['bottom left', { x: 0, y: 1 }, { x: 1, y: 1, w: 5, h: MIN_ROOM }],
     ['bottom right', { x: 1, y: 1 }, { x: 2, y: 1, w: MIN_ROOM, h: MIN_ROOM }],
   ])('moves the %s corner and keeps the opposite one', (_name, corner, expected) => {
-    expect(dragCorner(rect, corner, { x: 1, y: 0.5 })).toEqual(expected)
+    expect(dragHandle(rect, corner, { x: 1, y: 0.5 })).toEqual(expected)
+  })
+
+  it.each([
+    ['left', { x: 0, y: 0.5 }, { x: 2.6, y: 1, w: 3.4, h: 3 }],
+    ['right', { x: 1, y: 0.5 }, { x: 2, y: 1, w: 0.6, h: 3 }],
+    ['top', { x: 0.5, y: 0 }, { x: 2, y: 1.7, w: 4, h: 2.3 }],
+    ['bottom', { x: 0.5, y: 1 }, { x: 2, y: 1, w: 4, h: 0.7 }],
+  ])('moves only the %s wall', (_name, handle, expected) => {
+    expect(dragHandle(rect, handle, { x: 2.6, y: 1.7 })).toEqual(expected)
   })
 
   it('stops at the smallest room instead of flipping over', () => {
-    expect(dragCorner(rect, { x: 0, y: 0 }, { x: 9, y: 9 })).toEqual({
+    expect(dragHandle(rect, { x: 0, y: 0 }, { x: 9, y: 9 })).toEqual({
       x: 6 - MIN_ROOM,
       y: 4 - MIN_ROOM,
       w: MIN_ROOM,
@@ -146,10 +164,34 @@ describe('hundredths', () => {
 })
 
 describe('snapTo', () => {
-  it('prefers an edge that is off the grid when it is closer', () => {
-    expect(snapTo(8.35, [0, 8.37])).toBe(8.37)
-    expect(snapTo(8.27, [0, 8.37])).toBe(8.25)
-    expect(snapTo(-1.1, [0, 8.37])).toBe(-1)
+  it('lines up with the closest wall within reach', () => {
+    expect(snapTo(5.6, 0.1, [0, 5.64, 5.94], 0.1)).toBe(5.64)
+    expect(snapTo(5.86, 0.1, [0, 5.64, 5.94], 0.3)).toBe(5.94)
+  })
+
+  it('follows the step away from the walls', () => {
+    expect(snapTo(5.33, 0.1, [0, 5.64], 0.1)).toBe(5.3)
+    expect(snapTo(-1.12, 0.05, [0], 0.1)).toBe(-1.1)
+    expect(snapTo(3.8949, 0.01, [], 0.1)).toBe(3.89)
+  })
+})
+
+describe('dragStep', () => {
+  it.each([
+    [20, 0.25],
+    [35, 0.25],
+    [54, 0.1],
+    [82, 0.05],
+    [400, 0.01],
+    [500, 0.01],
+  ])('at %i pixels per metre is %f m', (pixelsPerMetre, step) => {
+    expect(dragStep(1 / pixelsPerMetre)).toBe(step)
+  })
+})
+
+describe('wallLines', () => {
+  it('lists both sides of every room', () => {
+    expect(wallLines([{ x: 1, y: 2, w: 3, h: 4 }])).toEqual({ x: [1, 4], y: [2, 6] })
   })
 })
 
