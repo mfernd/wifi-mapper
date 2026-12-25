@@ -246,6 +246,31 @@ test('switches between setups, and compares them with any other', async ({ page 
   await expect(page.getByText(/“Box in the hall” is worse in/)).toBeVisible()
 })
 
+test('maps the best of several setups, and names the winner of each room', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'See an example' }).click()
+  const heading = (name: string) => page.getByRole('heading', { name, exact: true })
+  const best = page.getByRole('row', { name: /^Kitchen/ }).getByRole('cell').last()
+  await expect(heading('Best of Current box, Box in the hall, and New router')).toBeVisible()
+  await expect(best).toHaveText('New router')
+  const note = (name: string) => page.locator('.note').getByText(name, { exact: true })
+  await expect(note('New router').first()).toBeVisible()
+
+  await page.getByRole('checkbox', { name: 'New router' }).uncheck()
+  await expect(heading('Best of Current box and Box in the hall')).toBeVisible()
+  await expect(best).toHaveText('Box in the hall')
+  await expect(note('Box in the hall').first()).toBeVisible()
+  await expect(note('New router')).toHaveCount(0)
+
+  await page.getByRole('button', { name: '3D' }).click()
+  await page.getByRole('button', { name: 'Best' }).click()
+  const label = page.locator('.scene-label', { hasText: 'Kitchen' })
+  await expect(label).toHaveText(/^Kitchen\d+ Mbps · Box in the hall$/)
+  await page.getByRole('checkbox', { name: 'Box in the hall' }).uncheck()
+  await expect(label).toHaveText(/^Kitchen\d+ Mbps · Current box$/)
+  await expect(page.getByRole('checkbox', { name: 'Current box' })).toBeDisabled()
+})
+
 test('opens every screen after the connection is lost', async ({ page, context }) => {
   await page.goto('/')
   await page.waitForLoadState('networkidle')

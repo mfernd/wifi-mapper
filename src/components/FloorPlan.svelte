@@ -10,6 +10,8 @@
     label: string
     router?: Point | undefined
     heat?: HeatTile[]
+    /** By room name: a second line under it, where there is space. */
+    notes?: Map<string, string> | undefined
     /** Drawn faintly, to line a floor up with the one below. */
     underlay?: Room[]
     showGrid?: boolean
@@ -32,6 +34,7 @@
     label,
     router,
     heat = [],
+    notes,
     underlay = [],
     showGrid = false,
     movable = false,
@@ -177,6 +180,8 @@
   }
 
   const fits = (room: Room) => room.name.length * 7 * px < room.w && 16 * px < room.h
+  const noteFits = (room: Room, note: string) =>
+    (note.length * 6 + 10) * px < room.w && 36 * px < room.h
 </script>
 
 <!-- The width is reported as 0 while the plan leaves the page. -->
@@ -272,6 +277,18 @@
         >
           {room.name}
         </text>
+        {const note = $derived(notes?.get(room.name))}
+        {#if note && noteFits(room, note)}
+          <text
+            class="halo note"
+            x={room.x + 7 * px}
+            y={room.y + 32 * px}
+            font-size={11 * px}
+            stroke-width={3 * px}
+          >
+            {note}
+          </text>
+        {/if}
       {/if}
     {/each}
     {#if router}
@@ -345,6 +362,9 @@
     paint-order: stroke;
     stroke-linejoin: round;
     pointer-events: none;
+  }
+  .note {
+    font-weight: 600;
   }
   .router {
     pointer-events: none;

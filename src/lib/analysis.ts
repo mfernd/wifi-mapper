@@ -1,5 +1,5 @@
 import { distance, roomNameAt } from './geometry'
-import { classifyChange, formatValue, type Change, type MetricKey } from './metrics'
+import { classifyChange, formatValue, METRICS, type Change, type MetricKey } from './metrics'
 import type { Floor, Home, Sample, Setup } from './types'
 
 export function median(values: number[]): number | undefined {
@@ -59,6 +59,23 @@ export function rowChange(
   return before === undefined || after === undefined
     ? undefined
     : classifyChange(before, after, key)
+}
+
+/**
+ * The best value of a room, and every setup that gives it, give or take the usual noise.
+ * No setup wins a room without any connection.
+ */
+export function bestInRoom({ values }: RoomRow, setups: Setup[], key: MetricKey) {
+  const measured = setups.flatMap((setup) => {
+    const value = values[setup.id]
+    return value === undefined ? [] : [{ setup, value }]
+  })
+  if (measured.length === 0) return undefined
+  const all = measured.map((m) => m.value)
+  const value = METRICS[key].higherIsBetter ? Math.max(...all) : Math.min(...all)
+  const dead = METRICS[key].higherIsBetter && value === 0
+  const winners = measured.filter((m) => !dead && classifyChange(value, m.value, key) === 'same')
+  return { value, setups: winners.map((m) => m.setup) }
 }
 
 /** The median room of a setup, and how many rooms that is based on. */

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { MediaQuery } from 'svelte/reactivity'
   import {
+    bestInRoom,
     compare,
     diagnose,
     roomRowId,
@@ -11,9 +12,9 @@
     type RoomRow,
   } from '../lib/analysis'
   import type { Scale } from '../lib/colour'
-  import { openSpaces, roomNameAt } from '../lib/geometry'
+  import { distance, openSpaces, roomNameAt } from '../lib/geometry'
   import { renderHeat } from '../lib/heatmap'
-  import { estimate, heatPoints } from '../lib/interpolate'
+  import { bestEstimate, estimate, heatPoints } from '../lib/interpolate'
   import {
     formatValue,
     METRIC_KEYS,
@@ -41,6 +42,10 @@
     bad: 'badge-error',
     info: 'badge-neutral',
   }
+  /** Spots this close are the same one, measured with several setups. */
+  const SAME_SPOT_M = 0.3
+  const either = new Intl.ListFormat('en', { type: 'disjunction' })
+  const both = new Intl.ListFormat('en', { type: 'conjunction' })
   const ARROWS: Record<Exclude<Change, 'same'>, string> = { better: '▲', worse: '▼' }
 
   const home = $derived(store.home)
@@ -49,6 +54,9 @@
   let key = $state<MetricKey>('down')
   let shownId = $state((store.home.setups.findLast(isMeasured) ?? store.home.setups[0]!).id)
   let referenceId = $state((store.home.setups.find(isMeasured) ?? store.home.setups[0]!).id)
+
+  /** Left out of the best map. */
+  let excludedIds = $state<string[]>([])
 
   const metric = $derived(METRICS[key])
   const shown = $derived(home.setups.find((s) => s.id === shownId) ?? home.setups[0]!)
@@ -66,6 +74,8 @@
       return { id: setup.id, name: setup.name, detail }
     }),
   )
+  const measured = $derived(home.setups.filter(isMeasured))
+  const combined = $derived(measured.filter((s) => !excludedIds.includes(s.id)))
   const samplesOf = (setup: Setup) => home.samples.filter((s) => s.setupId === setup.id)
 
   function heatOf(floor: Floor, setup: Setup) {
@@ -103,6 +113,32 @@
     return { markers, valueAt }
   }
 
+  function bestOf(floor: Floor, setups: Setup[]) {
+    const { higherIsBetter } = metric
+    const points = setups.map((setup) => heatPoints(floor, samplesOf(setup), key))
+    const spaces = openSpaces(floor)
+    const bestFirst = setups
+      .flatMap((setup) =>
+        heatOf(floor, setup).markers.map((m) => ({
+          ...m,
+          detail: m.detail.replace('measured', `measured with “${setup.name}”`),
+        })),
+      )
+      .sort((a, b) => (higherIsBetter ? b.value - a.value : a.value - b.value))
+    const markers: Marker[] = []
+    for (const m of bestFirst) {
+      if (!markers.some((better) => distance(better, m) < SAME_SPOT_M)) markers.push(m)
+    }
+    return {
+      markers,
+      valueAt: (p: { x: number; y: number }, room: string | undefined) =>
+        bestEstimate(p, room, spaces.get(room ?? ''), points, higherIsBetter),
+    }
+  }
+
+  const winnersIn = (row: RoomRow) =>
+    either.format(bestInRoom(row, combined, key)?.setups.map((s) => s.name) ?? [])
+
   /** Shared by all setups, so that the change maps can be compared with each other. */
   const changeLimit = $derived.by(() => {
     const changes = home.setups.flatMap((setup) =>
@@ -118,18 +154,27 @@
     (value: number) => 0.5 + ((metric.higherIsBetter ? value : -value) / changeLimit) * 0.5,
   )
   const signed = (value: number) => `${value > 0 ? '+' : ''}${formatValue(value, key)}`
-  const routerOn = (floor: Floor, setup: Setup) =>
-    setup.router?.floorId === floor.id ? setup.router : undefined
+  /** The router, unless it is on another floor or the setups have it in different places. */
+  function routerOn(floor: Floor, [first, ...others]: Setup[]) {
+    const router = first?.router
+    if (router?.floorId !== floor.id) return undefined
+    const same = others.every(
+      ({ router: r }) => r?.floorId === floor.id && distance(r, router) < SAME_SPOT_M,
+    )
+    return same ? router : undefined
+  }
 
   interface View {
-    id: 'shown' | 'change'
+    id: 'shown' | 'change' | 'best'
     tab: string
     name: string
+    setups: Setup[]
     scale: Scale
     position: (value: number) => number
     format: (value: number) => string
     dataOn: (floor: Floor) => ReturnType<typeof heatOf>
     roomValue: (row: RoomRow) => number | undefined
+    roomNote?: (row: RoomRow) => string
   }
 
   const views = $derived.by(() => {
@@ -138,6 +183,7 @@
         id: 'shown',
         tab: metric.label,
         name: setupTitle(home, shown),
+        setups: [shown],
         scale: 'sequential',
         position: onScale,
         format: (value) => formatValue(value, key),
@@ -150,6 +196,7 @@
         id: 'change',
         tab: 'Change',
         name: `Change from ${setupTitle(home, reference)}`,
+        setups: [shown],
         scale: 'diverging',
         position: onChangeScale,
         format: signed,
@@ -161,6 +208,20 @@
         },
       })
     }
+    if (measured.length > 1) {
+      all.push({
+        id: 'best',
+        tab: 'Best',
+        name: `Best of ${both.format(combined.map((s) => s.name))}`,
+        setups: combined,
+        scale: 'sequential',
+        position: onScale,
+        format: (value) => formatValue(value, key),
+        dataOn: (floor) => bestOf(floor, combined),
+        roomValue: (row) => bestInRoom(row, combined, key)?.value,
+        roomNote: winnersIn,
+      })
+    }
     return all
   })
 
@@ -168,7 +229,13 @@
   let viewId = $state<View['id']>('shown')
   const view = $derived(views.find((v) => v.id === viewId) ?? views[0]!)
 
-  function labelsOn(floor: Floor, { roomValue, format }: View): Level['labels'] {
+  function notesOn(floor: Floor, { roomNote }: View) {
+    if (!roomNote) return undefined
+    const here = rows.filter((row) => row.id === roomRowId(floor, row.room))
+    return new Map(here.map((row) => [row.room, roomNote(row)]))
+  }
+
+  function labelsOn(floor: Floor, { roomValue, roomNote, format }: View): Level['labels'] {
     const largestFirst = floor.rooms.toSorted((a, b) => b.w * b.h - a.w * a.h)
     return largestFirst
       .filter((room, i, all) => all.findIndex((other) => other.name === room.name) === i)
@@ -177,7 +244,7 @@
         const value = row && roomValue(row)
         return {
           name: room.name,
-          value: value === undefined ? '' : format(value),
+          value: value === undefined ? '' : [format(value), row && roomNote?.(row)].filter(Boolean).join(' · '),
           x: room.x + room.w / 2,
           y: room.y + room.h / 2,
         }
@@ -192,7 +259,7 @@
             floor,
             heat: markers.length ? renderHeat(floor, valueAt, view.position, view.scale, dark) : [],
             spots: markers,
-            router: routerOn(floor, shown),
+            router: routerOn(floor, view.setups),
             labels: labelsOn(floor, view),
           }
         })
@@ -217,6 +284,34 @@
       </li>
     {/each}
   </ul>
+{/snippet}
+
+{#snippet picker()}
+  <div class="mb-3 grid gap-3">
+    <p class="muted">
+      The best result at each place, with the winning setup under the name of each room. Setups are
+      only compared in rooms where they were measured.
+    </p>
+    {#if measured.length > 2}
+      <fieldset class="flex flex-wrap gap-x-5 gap-y-3">
+        <legend class="sr-only">Setups to combine</legend>
+        {#each measured as { id, name } (id)}
+          {const used = $derived(!excludedIds.includes(id))}
+          <label class="flex items-center gap-2">
+            <input
+              type="checkbox"
+              class="checkbox checkbox-sm checkbox-primary"
+              checked={used}
+              disabled={used && combined.length === 1}
+              onchange={() =>
+                (excludedIds = used ? [...excludedIds, id] : excludedIds.filter((e) => e !== id))}
+            />
+            {name}
+          </label>
+        {/each}
+      </fieldset>
+    {/if}
+  </div>
 {/snippet}
 
 <div class="grid grid-cols-1 gap-4">
@@ -309,6 +404,7 @@
         {/if}
       </div>
       {#if display === '3d'}
+        {#if view.id === 'best'}{@render picker()}{/if}
         <HomeView3D
           {levels}
           {dark}
@@ -324,13 +420,15 @@
           {#each views as v (v.id)}
             <section>
               <h2 class="card-title mb-3">{v.name}</h2>
+              {#if v.id === 'best'}{@render picker()}{/if}
               <div class={['grid grid-cols-1 gap-5', { 'lg:grid-cols-2': home.floors.length > 1 }]}>
                 {#each home.floors as floor (floor.id)}
                   <HeatPlan
                     {floor}
                     title={floor.name}
                     label="Heatmap of {floor.name}: {v.name}"
-                    router={routerOn(floor, shown)}
+                    router={routerOn(floor, v.setups)}
+                    notes={notesOn(floor, v)}
                     {...v.dataOn(floor)}
                     position={v.position}
                     format={v.format}
@@ -389,6 +487,7 @@
                     {setupTitle(home, setup)}
                   </th>
                 {/each}
+                {#if measured.length > 1}<th scope="col">Best</th>{/if}
               </tr>
             </thead>
             <tbody>
@@ -410,6 +509,7 @@
                       {/if}
                     </td>
                   {/each}
+                  {#if measured.length > 1}<td>{winnersIn(row) || '–'}</td>{/if}
                 </tr>
               {/each}
             </tbody>
@@ -419,7 +519,7 @@
           Each value is the median of the spots measured in that room.
           {#if home.setups.length > 1}
             ▲ is better and ▼ is worse than “{reference.name}”. No arrow means about the same, or
-            not measured in both.
+            not measured in both. “Best” names several setups when they are too close to call.
           {/if}
         </p>
       </div>

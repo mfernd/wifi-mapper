@@ -17,14 +17,26 @@
     label: string
     router?: Point | undefined
     markers: Marker[]
+    notes?: Map<string, string> | undefined
     valueAt: (p: Point, room: string | undefined) => number | undefined
     position: (value: number) => number
     format: (value: number) => string
     scale: Scale
     dark: boolean
   }
-  let { floor, title, label, router, markers, valueAt, position, format, scale, dark }: Props =
-    $props()
+  let {
+    floor,
+    title,
+    label,
+    router,
+    markers,
+    notes,
+    valueAt,
+    position,
+    format,
+    scale,
+    dark,
+  }: Props = $props()
 
   const HIT_PX = 14
 
@@ -74,6 +86,7 @@
       {label}
       {router}
       {heat}
+      {notes}
       onmove={hover}
       ondown={hover}
       onleave={() => (tip = undefined)}

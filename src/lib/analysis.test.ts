@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { compare, diagnose, median, roomRows, rowChange, typicalRoom } from './analysis'
+import {
+  bestInRoom,
+  compare,
+  diagnose,
+  median,
+  roomRows,
+  rowChange,
+  typicalRoom,
+} from './analysis'
 import type { Home, Sample, Setup } from './types'
 
 const before: Setup = {
@@ -70,6 +78,36 @@ describe('roomRows', () => {
   it('leaves the change out when a room was measured with only one setup', () => {
     const rows = roomRows(homeWith([sample('a', 1, 100), sample('b', 6, 300)]), 'down')
     expect(rows.map((r) => rowChange(r, before, after, 'down'))).toEqual([undefined, undefined])
+  })
+})
+
+describe('bestInRoom', () => {
+  const best = (samples: Sample[], key: 'down' | 'latency' = 'down', setups = [before, after]) => {
+    const found = bestInRoom(roomRows(homeWith(samples), key)[0]!, setups, key)
+    return found && [found.value, ...found.setups.map((s) => s.name)]
+  }
+
+  it('names the setup with the best value, whichever way the metric goes', () => {
+    const samples = [
+      sample('a', 1, 100, { latency: 10 }),
+      sample('b', 1, 300, { latency: 40 }),
+    ]
+    expect(best(samples)).toEqual([300, 'New'])
+    expect(best(samples, 'latency')).toEqual([10, 'Old'])
+  })
+
+  it('names every setup that is too close to call', () => {
+    expect(best([sample('a', 1, 100), sample('b', 1, 90)])).toEqual([100, 'Old', 'New'])
+  })
+
+  it('only looks at the given setups, where they were measured', () => {
+    const samples = [sample('a', 1, 100), sample('b', 1, 300)]
+    expect(best(samples, 'down', [before])).toEqual([100, 'Old'])
+    expect(best([sample('b', 1, 300)], 'down', [before])).toBeUndefined()
+  })
+
+  it('has no winner where nothing connects', () => {
+    expect(best([sample('a', 1, 0), sample('b', 1, 0)])).toEqual([0])
   })
 })
 

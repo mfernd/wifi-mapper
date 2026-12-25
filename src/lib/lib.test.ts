@@ -14,11 +14,17 @@ import {
   wallLines,
   wallSegments,
 } from './geometry'
-import { estimate, heatPoints, type HeatPoint } from './interpolate'
+import { bestEstimate, estimate, heatPoints, type HeatPoint } from './interpolate'
 import { classifyChange, formatValue, metricDomain, scaleMiddle, scalePosition } from './metrics'
 import { parseHome } from './storage'
 
-const point = (x: number, value: number, space = 'A'): HeatPoint => ({ x, y: 0, value, space })
+const point = (x: number, value: number, space = 'A'): HeatPoint => ({
+  x,
+  y: 0,
+  value,
+  room: space,
+  space,
+})
 
 describe('estimate', () => {
   it('matches a measurement at its own position', () => {
@@ -37,6 +43,27 @@ describe('estimate', () => {
   it('stays blank far from every measurement', () => {
     expect(estimate({ x: 9, y: 0 }, 'A', [point(0, 100)])).toBeUndefined()
     expect(estimate({ x: 0, y: 0 }, 'A', [])).toBeUndefined()
+  })
+})
+
+describe('bestEstimate', () => {
+  const at = { x: 0, y: 0 }
+
+  it('takes the better setup, whichever way the metric goes', () => {
+    const setups = [[point(0, 100)], [point(0, 40)]]
+    expect(bestEstimate(at, 'A', 'A', setups, true)).toBeCloseTo(100)
+    expect(bestEstimate(at, 'A', 'A', setups, false)).toBeCloseTo(40)
+  })
+
+  it('does not let a guess from another room beat a measurement', () => {
+    const setups = [[point(0, 50)], [point(1, 400, 'B')]]
+    expect(bestEstimate(at, 'A', 'A', setups, true)).toBeCloseTo(50)
+  })
+
+  it('uses every setup in a room that none was measured in', () => {
+    const setups = [[point(1, 50, 'B')], [point(1, 400, 'B')]]
+    expect(bestEstimate(at, 'A', 'A', setups, true)).toBeCloseTo(400)
+    expect(bestEstimate({ x: 20, y: 0 }, 'A', 'A', setups, true)).toBeUndefined()
   })
 })
 

@@ -10,6 +10,7 @@ const EPSILON_M = 0.15
 
 export interface HeatPoint extends Point {
   value: number
+  room: string | undefined
   /** From `openSpaces`, or undefined outside any room. */
   space: string | undefined
 }
@@ -19,7 +20,8 @@ export function heatPoints(floor: Floor, samples: Sample[], key: MetricKey): Hea
   return samples.flatMap((s) => {
     const value = s[key]
     if (s.floorId !== floor.id || value === undefined) return []
-    return [{ x: s.x, y: s.y, value, space: spaces.get(roomNameAt(floor, s) ?? '') }]
+    const room = roomNameAt(floor, s)
+    return [{ x: s.x, y: s.y, value, room, space: spaces.get(room ?? '') }]
   })
 }
 
@@ -40,4 +42,21 @@ export function estimate(
     total += weight * point.value
   }
   return nearest <= REACH_M ? total / weights : undefined
+}
+
+/**
+ * The best estimate among several setups. Where some were measured in the room, the others do not
+ * count, so that a guess from next door cannot beat a measurement.
+ */
+export function bestEstimate(
+  p: Point,
+  room: string | undefined,
+  space: string | undefined,
+  setups: HeatPoint[][],
+  higherIsBetter: boolean,
+): number | undefined {
+  const here = setups.filter((points) => points.some((point) => point.room === room))
+  const values = (here.length ? here : setups).flatMap((points) => estimate(p, space, points) ?? [])
+  if (values.length === 0) return undefined
+  return higherIsBetter ? Math.max(...values) : Math.min(...values)
 }
