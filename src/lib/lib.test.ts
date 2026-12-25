@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { colourAt } from './colour'
 import { exampleHome } from './example'
-import { wallSegments } from './geometry'
+import { dragCorner, hundredths, MIN_ROOM, planBounds, snapTo, wallSegments } from './geometry'
 import { estimate, type HeatPoint } from './interpolate'
 import { classifyChange, formatValue, metricDomain, scaleMiddle, scalePosition } from './metrics'
 import { parseHome } from './storage'
@@ -113,5 +113,58 @@ describe('wallSegments', () => {
 
   it('keeps aligned walls apart when there is a gap between rooms', () => {
     expect(wallSegments([room(0, 0, 1, 1), room(2, 0, 1, 1)])).toHaveLength(8)
+  })
+})
+
+describe('dragCorner', () => {
+  const rect = { x: 2, y: 1, w: 4, h: 3 }
+
+  it.each([
+    ['top left', { x: 0, y: 0 }, { x: 1, y: 0.5, w: 5, h: 3.5 }],
+    ['top right', { x: 1, y: 0 }, { x: 2, y: 0.5, w: MIN_ROOM, h: 3.5 }],
+    ['bottom left', { x: 0, y: 1 }, { x: 1, y: 1, w: 5, h: MIN_ROOM }],
+    ['bottom right', { x: 1, y: 1 }, { x: 2, y: 1, w: MIN_ROOM, h: MIN_ROOM }],
+  ])('moves the %s corner and keeps the opposite one', (_name, corner, expected) => {
+    expect(dragCorner(rect, corner, { x: 1, y: 0.5 })).toEqual(expected)
+  })
+
+  it('stops at the smallest room instead of flipping over', () => {
+    expect(dragCorner(rect, { x: 0, y: 0 }, { x: 9, y: 9 })).toEqual({
+      x: 6 - MIN_ROOM,
+      y: 4 - MIN_ROOM,
+      w: MIN_ROOM,
+      h: MIN_ROOM,
+    })
+  })
+})
+
+describe('hundredths', () => {
+  it('hides the noise of floating-point sums', () => {
+    expect(8.94 - 5.25).not.toBe(3.69)
+    expect(hundredths(8.94 - 5.25)).toBe(3.69)
+  })
+})
+
+describe('snapTo', () => {
+  it('prefers an edge that is off the grid when it is closer', () => {
+    expect(snapTo(8.35, [0, 8.37])).toBe(8.37)
+    expect(snapTo(8.27, [0, 8.37])).toBe(8.25)
+    expect(snapTo(-1.1, [0, 8.37])).toBe(-1)
+  })
+})
+
+describe('planBounds', () => {
+  const [floor] = exampleHome().floors
+
+  it('is the floor itself when every room fits', () => {
+    expect(planBounds(floor!)).toEqual({ x: 0, y: 0, w: 11, h: 8 })
+  })
+
+  it('grows on each side to include the rooms outside', () => {
+    const rooms = [
+      { x: -2, y: 1, w: 3, h: 3 },
+      { x: 9, y: 6, w: 5, h: 4 },
+    ]
+    expect(planBounds(floor!, rooms)).toEqual({ x: -2, y: 0, w: 16, h: 10 })
   })
 })

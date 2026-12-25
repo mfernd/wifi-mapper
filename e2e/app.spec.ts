@@ -29,6 +29,64 @@ async function dragPlan(page: Page, from: [number, number], to: [number, number]
   await page.mouse.up()
 }
 
+/** Where a point of the plan, in metres, is on the screen. */
+const onScreen = (page: Page, x: number, y: number) =>
+  page
+    .locator('svg[role=group]')
+    .first()
+    .evaluate(
+      (svg: SVGSVGElement, [x, y]) => {
+        const p = new DOMPoint(x, y).matrixTransform(svg.getScreenCTM()!)
+        return { x: p.x, y: p.y }
+      },
+      [x, y] as const,
+    )
+
+type Metres = [x: number, y: number]
+
+async function dragMetres(page: Page, from: Metres, to: Metres, button?: 'right') {
+  await page.locator('svg[role=group]').first().scrollIntoViewIfNeeded()
+  const start = await onScreen(page, ...from)
+  const end = await onScreen(page, ...to)
+  await page.mouse.move(start.x, start.y)
+  await page.mouse.down({ button })
+  await page.mouse.move(end.x, end.y, { steps: 5 })
+  await page.mouse.up({ button })
+}
+
+const roomCard = (page: Page) =>
+  page.locator('section').filter({ has: page.getByRole('heading', { name: 'Selected room' }) })
+
+async function expectRoom(page: Page, room: Record<'left' | 'top' | 'width' | 'depth', number>) {
+  const card = roomCard(page)
+  await expect(card.getByLabel('From left (m)')).toHaveValue(String(room.left))
+  await expect(card.getByLabel('From top (m)')).toHaveValue(String(room.top))
+  await expect(card.getByLabel('Width (m)')).toHaveValue(String(room.width))
+  await expect(card.getByLabel('Depth (m)')).toHaveValue(String(room.depth))
+}
+
+/** Checks that no room is cut off by the edges of the plan. */
+async function expectAllRoomsShown(page: Page, count: number) {
+  const plan = page.locator('svg[role=group]').first()
+  await expect(plan.locator('.room')).toHaveCount(count)
+  await expect
+    .poll(() =>
+      plan.evaluate((svg) => {
+        const outer = svg.getBoundingClientRect()
+        return [...svg.querySelectorAll('.room')].every((room) => {
+          const box = room.getBoundingClientRect()
+          return (
+            box.left >= outer.left - 1 &&
+            box.right <= outer.right + 1 &&
+            box.top >= outer.top - 1 &&
+            box.bottom <= outer.bottom + 1
+          )
+        })
+      }),
+    )
+    .toBe(true)
+}
+
 test('draws, measures two setups and compares them', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -225,4 +283,114 @@ test('deletes a home only after confirmation', async ({ page }) => {
   await manage(page, 'Delete')
   await dialog.getByRole('button', { name: 'Delete' }).click()
   await expect(page.locator('header option')).toHaveText(['My home'])
+})
+
+test('places the origin of a room by its corners, its position or a wall', async ({ page }) => {
+  await page.goto('/')
+  await dragMetres(page, [1, 1], [4, 3])
+  await expectRoom(page, { left: 1, top: 1, width: 3, depth: 2 })
+
+  await dragMetres(page, [1, 1], [2, 0.5])
+  await expectRoom(page, { left: 2, top: 0.5, width: 2, depth: 2.5 })
+  await dragMetres(page, [2, 3], [1, 4])
+  await expectRoom(page, { left: 1, top: 0.5, width: 3, depth: 3.5 })
+
+  await roomCard(page).getByLabel('From left (m)').fill('2.5')
+  await roomCard(page).getByLabel('From top (m)').fill('1')
+  await roomCard(page).getByLabel('From top (m)').press('Tab')
+  await expectRoom(page, { left: 2.5, top: 1, width: 3, depth: 3.5 })
+
+  // Just inside the right wall of the first room, which ends at 5.5 m.
+  await dragMetres(page, [5.45, 2.5], [8, 4])
+  await expectRoom(page, { left: 5.5, top: 2.5, width: 2.5, depth: 1.5 })
+  await dragMetres(page, [4, 2], [5, 3])
+  await expectRoom(page, { left: 3.5, top: 2, width: 3, depth: 3.5 })
+})
+
+test('shows, reaches and draws rooms outside the base map', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto('/')
+  await dragMetres(page, [1, 1], [4, 3])
+  await roomCard(page).getByLabel('Width (m)').fill('14')
+  await roomCard(page).getByLabel('Width (m)').press('Tab')
+  await expectAllRoomsShown(page, 1)
+
+  const showAll = page.getByRole('button', { name: 'Show all' })
+  await expect(showAll).toBeDisabled()
+  await page.getByRole('button', { name: 'Move map' }).click()
+  const before = await onScreen(page, 5, 2)
+  await dragMetres(page, [5, 2], [7, 4])
+  const after = await onScreen(page, 3, 0)
+  expect(after.x).toBeCloseTo(before.x, 0)
+  expect(after.y).toBeCloseTo(before.y, 0)
+  await expectRoom(page, { left: 1, top: 1, width: 14, depth: 2 })
+  await page.getByRole('button', { name: 'Move map' }).click()
+
+  await dragMetres(page, [5, 2], [6, 2], 'right')
+  await expectRoom(page, { left: 1, top: 1, width: 14, depth: 2 })
+
+  await showAll.click()
+  await expect(showAll).toBeDisabled()
+  for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Zoom out' }).click()
+  await dragMetres(page, [-3, -2], [-1, 0.5])
+  await expectRoom(page, { left: -3, top: -2, width: 2, depth: 2.5 })
+  await showAll.click()
+  await expectAllRoomsShown(page, 2)
+
+  await page.getByRole('button', { name: '2. Measure' }).click()
+  await expectAllRoomsShown(page, 2)
+  const spot = await onScreen(page, -2, -1)
+  await page.mouse.click(spot.x, spot.y)
+  await expect(page.getByRole('heading', { name: 'Room 2' })).toBeVisible()
+  await page.getByRole('button', { name: 'No connection here' }).click()
+  await page.getByRole('button', { name: '3. Results' }).click()
+  await expectAllRoomsShown(page, 2)
+  expect(errors).toEqual([])
+})
+
+test('zooms around the pointer', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'Phones have no wheel')
+  await page.goto('/')
+  const { x, y } = await onScreen(page, 3, 2)
+  await page.mouse.move(x, y)
+  await page.mouse.wheel(0, -300)
+  await expect(page.getByRole('button', { name: 'Show all' })).toBeEnabled()
+  const same = await onScreen(page, 3, 2)
+  expect(same.x).toBeCloseTo(x, 0)
+  expect(same.y).toBeCloseTo(y, 0)
+  const metre = (await onScreen(page, 4, 2)).x - same.x
+  await page.getByRole('button', { name: 'Show all' }).click()
+  await expect
+    .poll(async () => (await onScreen(page, 4, 2)).x - (await onScreen(page, 3, 2)).x)
+    .toBeLessThan(metre)
+})
+
+test('moves and zooms with two fingers without changing a room', async ({ page, isMobile }) => {
+  test.skip(!isMobile, 'Needs a touch screen')
+  await page.goto('/')
+  await dragMetres(page, [1, 1], [5, 5])
+  const a = await onScreen(page, 3, 2)
+  const b = await onScreen(page, 3, 4)
+  const browser = await page.context().newCDPSession(page)
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', ...points: (typeof a)[]) =>
+    browser.send('Input.dispatchTouchEvent', {
+      type,
+      touchPoints: points.map((p, id) => ({ ...p, id })),
+    })
+
+  await touch('touchStart', a)
+  await touch('touchMove', { x: a.x + 40, y: a.y })
+  await touch('touchStart', { x: a.x + 40, y: a.y }, b)
+  const spread = 30
+  for (let i = 1; i <= 5; i++) {
+    const by = (spread * i) / 5
+    await touch('touchMove', { x: a.x + 40, y: a.y - by }, { x: b.x, y: b.y + by })
+  }
+  await touch('touchEnd')
+
+  await expect(page.getByRole('button', { name: 'Show all' })).toBeEnabled()
+  await expectRoom(page, { left: 1, top: 1, width: 4, depth: 4 })
+  const zoomed = (await onScreen(page, 3, 4)).y - (await onScreen(page, 3, 2)).y
+  expect(zoomed).toBeGreaterThan((b.y - a.y) * 1.3)
 })

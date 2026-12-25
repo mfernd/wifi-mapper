@@ -1,4 +1,4 @@
-import type { Floor, Point, Room } from './types'
+import type { Floor, Point, Rect, Room } from './types'
 
 export const GRID = 0.25
 export const MIN_ROOM = 0.5
@@ -11,16 +11,26 @@ export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
 export const clamp = (value: number, min: number, max: number) =>
   Math.min(Math.max(value, min), max)
 
+/** Drops the noise of sums such as 8.94 − 5.25, and anything finer than 1 cm. */
+export const hundredths = (value: number) => Math.round(value * 100) / 100
+
 export const snap = (value: number) => Math.round(value / GRID) * GRID
 
-export const contains = (room: Room, p: Point) =>
-  p.x >= room.x && p.x <= room.x + room.w && p.y >= room.y && p.y <= room.y + room.h
+/** The nearest grid line, or one of the `edges` when it is closer. */
+export const snapTo = (value: number, edges: number[]) =>
+  [snap(value), ...edges].reduce((best, line) =>
+    Math.abs(line - value) < Math.abs(best - value) ? line : best,
+  )
+
+/** `inset` leaves out a band of that width along the sides. */
+export const contains = ({ x, y, w, h }: Rect, p: Point, inset = 0) =>
+  p.x >= x + inset && p.x <= x + w - inset && p.y >= y + inset && p.y <= y + h - inset
 
 /** Rooms sharing a name count as one, so an L-shaped room is two rectangles named alike. */
 export const roomNameAt = (floor: Floor, p: Point): string | undefined =>
   floor.rooms.findLast((room) => contains(room, p))?.name
 
-export function rectBetween(a: Point, b: Point) {
+export function rectBetween(a: Point, b: Point): Rect {
   return {
     x: Math.min(a.x, b.x),
     y: Math.min(a.y, b.y),
@@ -29,12 +39,40 @@ export function rectBetween(a: Point, b: Point) {
   }
 }
 
-export function snapToFloor(floor: Floor, p: Point): Point {
+export const snapToFloor = (floor: Floor, p: Point): Point => ({
+  x: snapTo(p.x, [0, floor.width]),
+  y: snapTo(p.y, [0, floor.height]),
+})
+
+function dragSide(start: number, size: number, isEnd: boolean, to: number) {
+  const end = start + size
+  if (isEnd) return { start, size: Math.max(MIN_ROOM, to - start) }
+  const moved = Math.min(to, end - MIN_ROOM)
+  return { start: moved, size: end - moved }
+}
+
+/** Moves the corner at (0 or 1, 0 or 1) to `p`, while the opposite corner stays in place. */
+export function dragCorner(rect: Rect, corner: Point, p: Point): Rect {
+  const across = dragSide(rect.x, rect.w, corner.x === 1, p.x)
+  const down = dragSide(rect.y, rect.h, corner.y === 1, p.y)
+  return { x: across.start, y: down.start, w: across.size, h: down.size }
+}
+
+/** The smallest rectangle around all of `rects`. */
+export function enclose(rects: Rect[]): Rect {
+  const x = Math.min(...rects.map((r) => r.x))
+  const y = Math.min(...rects.map((r) => r.y))
   return {
-    x: clamp(snap(p.x), 0, floor.width),
-    y: clamp(snap(p.y), 0, floor.height),
+    x,
+    y,
+    w: Math.max(...rects.map((r) => r.x + r.w)) - x,
+    h: Math.max(...rects.map((r) => r.y + r.h)) - y,
   }
 }
+
+/** The floor together with the rooms that reach past its edges. */
+export const planBounds = (floor: Floor, rooms: Rect[] = floor.rooms) =>
+  enclose([{ x: 0, y: 0, w: floor.width, h: floor.height }, ...rooms])
 
 export interface Segment {
   from: Point
@@ -58,7 +96,7 @@ export function wallSegments(rooms: Room[]): Segment[] {
   const rows = new Map<number, Span[]>()
   const columns = new Map<number, Span[]>()
   const add = (lines: Map<number, Span[]>, at: number, span: Span) => {
-    const key = Math.round(at * 100) / 100
+    const key = hundredths(at)
     lines.set(key, [...(lines.get(key) ?? []), span])
   }
   for (const { x, y, w, h } of rooms) {

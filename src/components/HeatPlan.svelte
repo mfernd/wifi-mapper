@@ -40,7 +40,7 @@
   function hover(p: Point, event: PointerEvent) {
     const box = frame!.getBoundingClientRect()
     const at = { x: event.clientX - box.left, y: event.clientY - box.top }
-    const metresPerPx = floor.width / box.width
+    const metresPerPx = 1 / (event.currentTarget as SVGSVGElement).getScreenCTM()!.a
     const marker = markers.find((m) => distance(m, p) < HIT_PX * metresPerPx)
     if (marker) {
       tip = { ...at, value: format(marker.value), detail: marker.detail }

@@ -1,10 +1,17 @@
-export interface Room {
-  id: string
-  name: string
+export interface Point {
   x: number
   y: number
+}
+
+export interface Rect extends Point {
   w: number
   h: number
+}
+
+/** May reach past the edges of its floor, even to negative coordinates. */
+export interface Room extends Rect {
+  id: string
+  name: string
 }
 
 /** All coordinates and sizes are in metres. */
@@ -67,9 +74,4 @@ export interface Home {
   floors: Floor[]
   setups: Setup[]
   samples: Sample[]
-}
-
-export interface Point {
-  x: number
-  y: number
 }

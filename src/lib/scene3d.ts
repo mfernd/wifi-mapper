@@ -21,7 +21,7 @@ import {
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js'
-import { levelHeight, wallSegments } from './geometry'
+import { enclose, levelHeight, planBounds, wallSegments } from './geometry'
 import type { HeatTile } from './heatmap'
 import type { Floor, Point } from './types'
 
@@ -241,14 +241,14 @@ export function createHomeScene(host: HTMLElement, routerPin: HTMLElement): Home
         release(home)
       }
       home = new Group()
-      const size = new Vector3()
+      const bounds = enclose(levels.map(({ floor }) => planBounds(floor)))
+      home.position.set(-bounds.x, 0, -bounds.y)
+      const size = new Vector3(bounds.w, 0, bounds.h)
       let elevation = 0
       for (const level of levels) {
         const group = buildLevel(level, dark, routerPin)
         group.position.y = elevation
         home.add(group)
-        size.x = Math.max(size.x, level.floor.width)
-        size.z = Math.max(size.z, level.floor.height)
         size.y = elevation + levelHeight(level.floor)
         elevation = size.y + spread
       }

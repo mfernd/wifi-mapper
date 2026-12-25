@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { hundredths } from '../lib/geometry'
+
   interface Props {
     label: string
     value: number | undefined
@@ -11,6 +13,8 @@
   }
   let { label, value, min, max, step = 0.1, onchange, optional = false }: Props = $props()
 
+  const text = $derived(value === undefined ? '' : String(hundredths(value)))
+
   function commit(event: Event & { currentTarget: HTMLInputElement }) {
     const input = event.currentTarget
     if (input.value === '' && optional && !input.validity.badInput) {
@@ -19,7 +23,7 @@
     }
     const next = input.valueAsNumber
     if (Number.isFinite(next)) onchange(Math.min(Math.max(next, min), max))
-    input.value = String(value ?? '')
+    input.value = text
   }
 </script>
 
@@ -31,7 +35,7 @@
     {min}
     {max}
     {step}
-    value={value ?? ''}
+    value={text}
     onchange={commit}
   />
   <span>{label}</span>

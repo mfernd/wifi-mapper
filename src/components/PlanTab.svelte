@@ -3,16 +3,19 @@
   import {
     clamp,
     contains,
+    dragCorner,
+    GRID,
+    hundredths,
     levelHeight,
     MIN_ROOM,
     rectBetween,
-    snap,
+    snapTo,
     snapToFloor,
   } from '../lib/geometry'
   import { newId } from '../lib/id'
   import { readPlanImage } from '../lib/image'
   import { newFloor, store } from '../lib/store.svelte'
-  import type { Floor, Point, Room } from '../lib/types'
+  import type { Floor, Point, Rect, Room } from '../lib/types'
   import FloorPlan from './FloorPlan.svelte'
   import FloorTabs from './FloorTabs.svelte'
   import NumberField from './NumberField.svelte'
@@ -20,15 +23,25 @@
   type Gesture =
     | { kind: 'draw'; from: Point; to: Point }
     | { kind: 'move'; room: Room; grab: Point }
-    | { kind: 'resize'; room: Room }
+    | { kind: 'resize'; room: Room; corner: Point; from: Rect }
 
   const HANDLE_PX = 22
+  const CORNERS: Point[] = [
+    { x: 0, y: 0 },
+    { x: 1, y: 0 },
+    { x: 0, y: 1 },
+    { x: 1, y: 1 },
+  ]
+  /** How far a room can lie from the origin of its floor. */
+  const FARTHEST_M = 200
   const EXAMPLE_WIDTH_M = 11
 
   let floorId = $state(store.home.floors[0]!.id)
   let roomId = $state('')
   let gesture = $state<Gesture>()
   let imageError = $state('')
+  let plan = $state<FloorPlan>()
+  let undoGesture = () => {}
 
   const home = $derived(store.home)
   const floor = $derived(home.floors.find((f) => f.id === floorId) ?? home.floors[0]!)
@@ -38,7 +51,7 @@
     gesture?.kind === 'draw' ? rectBetween(gesture.from, gesture.to) : undefined,
   )
 
-  function addRoom(shape: Omit<Room, 'id' | 'name'>) {
+  function addRoom(shape: Rect) {
     const id = newId()
     const taken = new Set(floor.rooms.map((r) => r.name))
     let number = floor.rooms.length + 1
@@ -49,39 +62,62 @@
 
   function startGesture(p: Point, event: PointerEvent) {
     if (event.button !== 0) return
-    ;(event.currentTarget as Element).setPointerCapture(event.pointerId)
-    if ((event.target as Element).hasAttribute('data-resize') && room) {
-      gesture = { kind: 'resize', room }
+    const selected = roomId
+    const corner = CORNERS[Number((event.target as SVGElement).dataset.corner)]
+    // A press close to a wall draws the next room from that wall.
+    const hit = corner ? room : floor.rooms.findLast((r) => contains(r, p, GRID / 2))
+    if (!hit) {
+      const from = snapToFloor(floor, p)
+      roomId = ''
+      gesture = { kind: 'draw', from, to: from }
+      undoGesture = () => (roomId = selected)
       return
     }
-    const hit = floor.rooms.findLast((r) => contains(r, p))
-    if (hit) {
-      roomId = hit.id
-      gesture = { kind: 'move', room: hit, grab: { x: p.x - hit.x, y: p.y - hit.y } }
-    } else {
-      roomId = ''
-      const from = snapToFloor(floor, p)
-      gesture = { kind: 'draw', from, to: from }
+    const { x, y, w, h } = hit
+    roomId = hit.id
+    gesture = corner
+      ? { kind: 'resize', room: hit, corner, from: { x, y, w, h } }
+      : { kind: 'move', room: hit, grab: { x: p.x - x, y: p.y - y } }
+    undoGesture = () => {
+      Object.assign(hit, { x, y, w, h })
+      roomId = selected
     }
   }
 
-  function continueGesture(p: Point) {
+  function continueGesture(p: Point, _event: PointerEvent, limits?: Rect) {
     if (!gesture) return
     if (gesture.kind === 'draw') {
       gesture.to = snapToFloor(floor, p)
     } else if (gesture.kind === 'move') {
       const { room, grab } = gesture
-      room.x = clamp(snap(p.x - grab.x), 0, Math.max(0, floor.width - room.w))
-      room.y = clamp(snap(p.y - grab.y), 0, Math.max(0, floor.height - room.h))
+      let x = p.x - grab.x
+      let y = p.y - grab.y
+      if (limits) {
+        x = clamp(x, limits.x, limits.x + limits.w - room.w)
+        y = clamp(y, limits.y, limits.y + limits.h - room.h)
+      }
+      room.x = snapTo(x, [0, floor.width - room.w])
+      room.y = snapTo(y, [0, floor.height - room.h])
     } else {
-      const corner = snapToFloor(floor, p)
-      gesture.room.w = Math.max(MIN_ROOM, corner.x - gesture.room.x)
-      gesture.room.h = Math.max(MIN_ROOM, corner.y - gesture.room.y)
+      const { room, corner, from } = gesture
+      Object.assign(room, dragCorner(from, corner, snapToFloor(floor, p)))
     }
   }
 
   function endGesture() {
-    if (draft && draft.w >= MIN_ROOM && draft.h >= MIN_ROOM) addRoom(draft)
+    if (gesture?.kind === 'draw' && draft) {
+      const { from } = gesture
+      if (draft.w >= MIN_ROOM && draft.h >= MIN_ROOM) {
+        addRoom(draft)
+      } else if (!draft.w && !draft.h) {
+        roomId = floor.rooms.findLast((r) => contains(r, from))?.id ?? ''
+      }
+    }
+    gesture = undefined
+  }
+
+  function cancelGesture() {
+    if (gesture) undoGesture()
     gesture = undefined
   }
 
@@ -145,56 +181,62 @@
         <button class="btn btn-ghost btn-sm" onclick={addFloor}>Add a floor</button>
       </div>
       <p class="muted">
-        Drag on an empty area to draw a room. Drag a room to move it, or its corner to resize it.
-        One square is 1 m.
+        Drag from an empty area or a wall to draw a room. Drag a room to move it, or a corner to
+        resize it. One square is 1 m.
       </p>
-      <FloorPlan
-        {floor}
-        label="Plan of {floor.name}"
-        underlay={floor.image ? [] : below?.rooms}
-        showGrid
-        lockScroll
-        cursor="crosshair"
-        ondown={startGesture}
-        onmove={continueGesture}
-        onup={endGesture}
-      >
-        {#snippet children(px)}
-          {#if room}
-            <rect
-              class="selected"
-              x={room.x}
-              y={room.y}
-              width={room.w}
-              height={room.h}
-              stroke-width={3 * px}
-            />
-            <rect
-              data-resize
-              class="handle"
-              x={room.x + room.w - (HANDLE_PX / 2) * px}
-              y={room.y + room.h - (HANDLE_PX / 2) * px}
-              width={HANDLE_PX * px}
-              height={HANDLE_PX * px}
-              rx={5 * px}
-              stroke-width={2 * px}
-            />
-          {/if}
-          {#if draft}
-            <rect
-              class="draft"
-              x={draft.x}
-              y={draft.y}
-              width={draft.w}
-              height={draft.h}
-              stroke-width={2 * px}
-            />
-            <text class="size" x={draft.x + 6 * px} y={draft.y + 18 * px} font-size={13 * px}>
-              {draft.w} × {draft.h} m
-            </text>
-          {/if}
-        {/snippet}
-      </FloorPlan>
+      {#key floor.id}
+        <FloorPlan
+          bind:this={plan}
+          {floor}
+          label="Plan of {floor.name}"
+          underlay={floor.image ? [] : below?.rooms}
+          showGrid
+          movable
+          cursor="crosshair"
+          ondown={startGesture}
+          onmove={continueGesture}
+          onup={endGesture}
+          oncancel={cancelGesture}
+        >
+          {#snippet children(px)}
+            {#if room}
+              <rect
+                class="selected"
+                x={room.x}
+                y={room.y}
+                width={room.w}
+                height={room.h}
+                stroke-width={3 * px}
+              />
+              {#each CORNERS as corner, i (i)}
+                <rect
+                  data-corner={i}
+                  class={['handle', { rising: corner.x !== corner.y }]}
+                  x={room.x + corner.x * room.w - (HANDLE_PX / 2) * px}
+                  y={room.y + corner.y * room.h - (HANDLE_PX / 2) * px}
+                  width={HANDLE_PX * px}
+                  height={HANDLE_PX * px}
+                  rx={5 * px}
+                  stroke-width={2 * px}
+                />
+              {/each}
+            {/if}
+            {#if draft}
+              <rect
+                class="draft"
+                x={draft.x}
+                y={draft.y}
+                width={draft.w}
+                height={draft.h}
+                stroke-width={2 * px}
+              />
+              <text class="size" x={draft.x + 6 * px} y={draft.y + 18 * px} font-size={13 * px}>
+                {hundredths(draft.w)} × {hundredths(draft.h)} m
+              </text>
+            {/if}
+          {/snippet}
+        </FloorPlan>
+      {/key}
     </div>
   </section>
 
@@ -222,6 +264,20 @@
               value={room.h}
               onchange={(v) => (room.h = v!)}
             />
+            <NumberField
+              label="From left (m)"
+              min={-FARTHEST_M}
+              max={FARTHEST_M}
+              value={room.x}
+              onchange={(v) => (room.x = v!)}
+            />
+            <NumberField
+              label="From top (m)"
+              min={-FARTHEST_M}
+              max={FARTHEST_M}
+              value={room.y}
+              onchange={(v) => (room.y = v!)}
+            />
           </div>
           <p class="muted">
             For an L-shaped room, draw two rectangles and give them the same name.
@@ -246,7 +302,13 @@
             <p class="muted">No rooms yet. Rough sizes are fine: pacing a room out is enough.</p>
           {/if}
           <div class="card-actions">
-            <button class="btn" onclick={() => addRoom({ x: 0, y: 0, w: 3, h: 3 })}>
+            <button
+              class="btn"
+              onclick={() => {
+                addRoom({ x: 0, y: 0, w: 3, h: 3 })
+                plan?.showAll()
+              }}
+            >
               Add a 3 × 3 m room
             </button>
           </div>
@@ -339,6 +401,9 @@
     fill: var(--color-base-100);
     stroke: var(--color-primary);
     cursor: nwse-resize;
+  }
+  .rising {
+    cursor: nesw-resize;
   }
   .draft {
     fill: var(--color-primary);
