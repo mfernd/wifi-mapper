@@ -14,7 +14,7 @@ import {
   wallLines,
   wallSegments,
 } from './geometry'
-import { bestEstimate, estimate, heatPoints, type HeatPoint } from './interpolate'
+import { bestEstimate, estimate, heatPoints, isBeaten, type HeatPoint } from './interpolate'
 import { classifyChange, formatValue, metricDomain, scaleMiddle, scalePosition } from './metrics'
 import { parseHome } from './storage'
 
@@ -64,6 +64,20 @@ describe('bestEstimate', () => {
     const setups = [[point(1, 50, 'B')], [point(1, 400, 'B')]]
     expect(bestEstimate(at, 'A', 'A', setups, true)).toBeCloseTo(400)
     expect(bestEstimate({ x: 20, y: 0 }, 'A', 'A', setups, true)).toBeUndefined()
+  })
+})
+
+describe('isBeaten', () => {
+  it('drops a spot when another setup clearly does better beside it', () => {
+    expect(isBeaten(point(0, 0.1), [[point(0.33, 20.2)]], 'down')).toBe(true)
+    expect(isBeaten(point(0, 20.2), [[point(0.33, 0.1)]], 'down')).toBe(false)
+    expect(isBeaten(point(0, 40), [[point(0.33, 10)]], 'latency')).toBe(true)
+  })
+
+  it('keeps a spot that is too close to call, or that nothing in its room can be compared with', () => {
+    expect(isBeaten(point(0, 90), [[point(0.33, 100)]], 'down')).toBe(false)
+    expect(isBeaten(point(0, 10), [[point(0.33, 400, 'B')]], 'down')).toBe(false)
+    expect(isBeaten(point(0, 10), [], 'down')).toBe(false)
   })
 })
 

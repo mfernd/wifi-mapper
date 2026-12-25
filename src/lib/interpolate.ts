@@ -1,5 +1,5 @@
 import { distance, openSpaces, roomNameAt } from './geometry'
-import type { MetricKey } from './metrics'
+import { classifyChange, METRICS, type MetricKey } from './metrics'
 import type { Floor, Point, Sample } from './types'
 
 /** No estimate is made further than this from a measurement. */
@@ -59,4 +59,12 @@ export function bestEstimate(
   const values = (here.length ? here : setups).flatMap((points) => estimate(p, space, points) ?? [])
   if (values.length === 0) return undefined
   return higherIsBetter ? Math.max(...values) : Math.min(...values)
+}
+
+/** Whether a setup that was measured in the same room clearly does better at this spot. */
+export function isBeaten(spot: HeatPoint, others: HeatPoint[][], key: MetricKey): boolean {
+  const rivals = others.filter((points) => points.some((point) => point.room === spot.room))
+  const { higherIsBetter } = METRICS[key]
+  const best = bestEstimate(spot, spot.room, spot.space, rivals, higherIsBetter)
+  return best !== undefined && classifyChange(spot.value, best, key) === 'better'
 }

@@ -11,10 +11,11 @@
     type Finding,
     type RoomRow,
   } from '../lib/analysis'
+  import { bandLabel, splitByBand } from '../lib/bands'
   import type { Scale } from '../lib/colour'
   import { distance, openSpaces, roomNameAt } from '../lib/geometry'
   import { renderHeat } from '../lib/heatmap'
-  import { bestEstimate, estimate, heatPoints } from '../lib/interpolate'
+  import { bestEstimate, estimate, heatPoints, isBeaten } from '../lib/interpolate'
   import {
     formatValue,
     METRIC_KEYS,
@@ -48,12 +49,14 @@
   const both = new Intl.ListFormat('en', { type: 'conjunction' })
   const ARROWS: Record<Exclude<Change, 'same'>, string> = { better: '▲', worse: '▼' }
 
-  const home = $derived(store.home)
-  const isMeasured = (setup: Setup) => store.home.samples.some((s) => s.setupId === setup.id)
+  /** Every band is a setup of its own here. */
+  const home = $derived(splitByBand(store.home))
+  const isMeasured = (setup: Setup) => home.samples.some((s) => s.setupId === setup.id)
+  const { setups: initial } = splitByBand(store.home)
 
   let key = $state<MetricKey>('down')
-  let shownId = $state((store.home.setups.findLast(isMeasured) ?? store.home.setups[0]!).id)
-  let referenceId = $state((store.home.setups.find(isMeasured) ?? store.home.setups[0]!).id)
+  let shownId = $state((initial.findLast(isMeasured) ?? initial[0]!).id)
+  let referenceId = $state((initial.find(isMeasured) ?? initial[0]!).id)
 
   /** Left out of the best map. */
   let excludedIds = $state<string[]>([])
@@ -86,7 +89,7 @@
       const value = s[key]
       if (s.floorId !== floor.id || value === undefined) return []
       const room = roomNameAt(floor, s) ?? floor.name
-      const band = s.band ? `, ${s.band} GHz` : ''
+      const band = s.band ? `, ${bandLabel(s.band)}` : ''
       return [{ id: s.id, x: s.x, y: s.y, value, detail: `${room}${band}, measured` }]
     })
     return {
@@ -118,12 +121,18 @@
     const points = setups.map((setup) => heatPoints(floor, samplesOf(setup), key))
     const spaces = openSpaces(floor)
     const bestFirst = setups
-      .flatMap((setup) =>
-        heatOf(floor, setup).markers.map((m) => ({
-          ...m,
-          detail: m.detail.replace('measured', `measured with “${setup.name}”`),
-        })),
-      )
+      .flatMap((setup, i) => {
+        const others = points.filter((_, other) => other !== i)
+        return heatOf(floor, setup)
+          .markers.filter((m) => {
+            const room = roomNameAt(floor, m)
+            return !isBeaten({ ...m, room, space: spaces.get(room ?? '') }, others, key)
+          })
+          .map((m) => ({
+            ...m,
+            detail: m.detail.replace('measured', `measured with “${setup.name}”`),
+          }))
+      })
       .sort((a, b) => (higherIsBetter ? b.value - a.value : a.value - b.value))
     const markers: Marker[] = []
     for (const m of bestFirst) {

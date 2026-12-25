@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { BANDS, bandLabel } from '../lib/bands'
   import { askName, askToDelete } from '../lib/dialog.svelte'
   import { distance, roomNameAt } from '../lib/geometry'
   import { newId } from '../lib/id'
@@ -8,20 +9,26 @@
   import type { Band, Point, Reading, Sample } from '../lib/types'
   import FloorPlan from './FloorPlan.svelte'
   import FloorTabs from './FloorTabs.svelte'
+  import MeasurementDialog from './MeasurementDialog.svelte'
   import NumberField from './NumberField.svelte'
   import SetupSwitch from './SetupSwitch.svelte'
 
   let { setupId = $bindable() }: { setupId: string } = $props()
 
-  /** Tapping this close to a spot of another setup reuses its exact position. */
+  /** Tapping this close to a hollow dot reuses its exact position. */
   const SNAP_M = 0.7
   const SAME_SPOT_M = 0.3
+  /** Tapping this close to a solid dot opens it. */
+  const HIT_PX = 14
 
   let floorId = $state(store.home.floors[0]!.id)
   let spot = $state<Point>()
+  let openedId = $state<string>()
+  let retestedId = $state<string>()
   let placingRouter = $state(false)
   let signal = $state<number | null>()
-  let band = $state<Band | ''>('')
+  /** Stays as it was for the last test, until the user changes it. */
+  let band = $state<Band | ''>(store.home.samples.at(-1)?.band ?? '')
   let running = $state<{ test: RunningTest; target: 'spot' | 'wired' }>()
   let progress = $state<Reading>({})
   let message = $state<{ tone: 'success' | 'error'; text: string }>()
@@ -36,16 +43,29 @@
   )
   const floor = $derived(home.floors.find((f) => f.id === floorId) ?? home.floors[0]!)
   const here = $derived(home.samples.filter((s) => s.floorId === floor.id))
-  const mine = $derived(here.filter((s) => s.setupId === setup.id))
+  const ofSetup = $derived(here.filter((s) => s.setupId === setup.id))
+  const isMine = (s: Sample) => s.setupId === setup.id && (s.band ?? '') === band
+  const mine = $derived(here.filter(isMine))
   const todo = $derived(
     here
-      .filter((s) => s.setupId !== setup.id)
+      .filter((s) => !isMine(s))
       .filter((s, i, all) => all.findIndex((o) => distance(o, s) < SAME_SPOT_M) === i)
       .filter((s) => !mine.some((m) => distance(m, s) < SAME_SPOT_M)),
   )
+  const opened = $derived(ofSetup.find((s) => s.id === openedId))
+  /** The measurement that the next result replaces. */
+  const retested = $derived(spot && mine.find((s) => s.id === retestedId))
   const router = $derived(setup.router?.floorId === floor.id ? setup.router : undefined)
 
+  let plan: FloorPlan
+  let spotCard: HTMLElement
+
   const place = (p: Point) => roomNameAt(floor, p) ?? 'Outside any room'
+
+  const speeds = (s: Sample) =>
+    s.down === 0
+      ? 'No connection'
+      : `${formatValue(s.down, 'down')} down, ${formatValue(s.up, 'up')} up`
 
   function onCellular(): boolean {
     const { connection } = navigator as Navigator & { connection?: { type?: string } }
@@ -59,15 +79,39 @@
       return
     }
     if (running) return
-    const near = todo.find((s) => distance(s, p) < SNAP_M)
-    spot = near ? { x: near.x, y: near.y } : p
+    const nearest = [...mine, ...todo]
+      .toSorted((a, b) => distance(a, p) - distance(b, p))
+      .find((s) => distance(s, p) < (isMine(s) ? HIT_PX * plan.pixelSize() : SNAP_M))
+    if (nearest && isMine(nearest)) {
+      openedId = nearest.id
+      return
+    }
+    spot = nearest ? { x: nearest.x, y: nearest.y } : p
+    retestedId = undefined
     message = undefined
   }
 
-  function record(p: Point, target: { setupId: string; floorId: string }, reading: Reading) {
+  function retest(sample: Sample) {
+    band = sample.band ?? ''
+    spot = { x: sample.x, y: sample.y }
+    retestedId = sample.id
+    spotCard.scrollIntoView({ block: 'nearest' })
+    run('spot')
+  }
+
+  const remove = (id: string | undefined) =>
+    (home.samples = home.samples.filter((s) => s.id !== id))
+
+  function record(
+    p: Point,
+    target: { setupId: string; floorId: string },
+    reading: Reading,
+    replacedId: string | undefined,
+  ) {
     const extra: Partial<Sample> = {}
     if (typeof signal === 'number') extra.signal = -Math.abs(signal)
     if (band) extra.band = band
+    remove(replacedId)
     home.samples.push({
       id: newId(),
       ...target,
@@ -91,6 +135,7 @@
     }
     const p = spot && { ...spot }
     const testedSetup = setup
+    const replacedId = retested?.id
     const ids = { setupId: setup.id, floorId: floor.id }
     message = undefined
     progress = {}
@@ -103,7 +148,7 @@
         testedSetup.wiredUp = reading.up
         message = { tone: 'success', text: 'Wired speed saved.' }
       } else if (p) {
-        record(p, ids, reading)
+        record(p, ids, reading, replacedId)
         message = {
           tone: 'success',
           text: `Saved: ${formatValue(reading.down, 'down')} down, ${formatValue(reading.up, 'up')} up.`,
@@ -119,7 +164,7 @@
 
   function markDead() {
     if (!spot) return
-    record(spot, { setupId: setup.id, floorId: floor.id }, { down: 0, up: 0 })
+    record(spot, { setupId: setup.id, floorId: floor.id }, { down: 0, up: 0 }, retested?.id)
     message = { tone: 'success', text: 'Saved as a spot with no connection.' }
   }
 
@@ -184,15 +229,44 @@
           }
         }
       />
+      <fieldset class="flex flex-wrap items-center gap-x-3 gap-y-2" disabled={!!running}>
+        <legend class="sr-only">Wi-Fi band this device is connected to</legend>
+        <span aria-hidden="true">Wi-Fi band</span>
+        <div class="tabs tabs-box w-fit">
+          {#each BANDS as value (value)}
+            <input
+              type="radio"
+              class="tab"
+              name="band"
+              aria-label={bandLabel(value)}
+              {value}
+              bind:group={band}
+            />
+          {/each}
+          <input
+            type="radio"
+            class="tab"
+            name="band"
+            aria-label="Not sure"
+            value=""
+            bind:group={band}
+          />
+        </div>
+      </fieldset>
       <p class="muted">
         {#if placingRouter}
           Tap where the router stands.
         {:else}
-          Go to a spot, tap it on the plan, then start the test and stay still.
-          {#if todo.length}Hollow dots were measured with another setup: repeat them to compare.{/if}
+          Choose the band you are connected to. Go to a spot, tap it on the plan, then start the test
+          and stay still.
+          {#if todo.length}
+            Hollow dots were measured with another setup or band: repeat them to compare.
+          {/if}
+          {#if mine.length}Tap a solid dot to test it again or delete it.{/if}
         {/if}
       </p>
       <FloorPlan
+        bind:this={plan}
         {floor}
         label="{floor.name}, tap to choose a spot"
         {router}
@@ -218,12 +292,15 @@
   </section>
 
   <div class="grid grid-cols-1 gap-4">
-    <section class="card card-border bg-base-100" aria-live="polite">
+    <section class="card card-border bg-base-100" aria-live="polite" bind:this={spotCard}>
       <div class="card-body gap-4">
         <h2 class="card-title">{spot ? place(spot) : 'Choose a spot'}</h2>
         {#if running?.target === 'spot'}
           {@render live()}
         {:else if spot}
+          {#if retested}
+            <p class="muted">The new result replaces the one of this spot: {speeds(retested)}.</p>
+          {/if}
           <div class="card-actions">
             <button class="btn btn-primary" disabled={!!running} onclick={() => run('spot')}>
               Start test
@@ -231,35 +308,24 @@
             <button class="btn" disabled={!!running} onclick={markDead}>No connection here</button>
           </div>
           <details class="collapse-arrow bg-base-200 collapse">
-            <summary class="collapse-title text-sm">Add signal or band (optional)</summary>
+            <summary class="collapse-title text-sm">Add signal (optional)</summary>
             <div class="collapse-content grid gap-4">
               <p class="muted">
-                Browsers cannot read these. On a Mac, Option-click the Wi-Fi icon. On Windows, run
+                Browsers cannot read it. On a Mac, Option-click the Wi-Fi icon. On Windows, run
                 “netsh wlan show interfaces”. On Linux, run “nmcli dev wifi”. On Android, use a
                 Wi-Fi analyser app.
               </p>
-              <div class="grid grid-cols-2 gap-3">
-                <label class="floating-label">
-                  <input
-                    type="number"
-                    class="input w-full"
-                    min="-100"
-                    max="-10"
-                    placeholder="Signal (dBm)"
-                    bind:value={signal}
-                  />
-                  <span>Signal (dBm)</span>
-                </label>
-                <label class="floating-label">
-                  <select class="select w-full" bind:value={band}>
-                    <option value="">Unknown</option>
-                    <option value="2.4">2.4 GHz</option>
-                    <option value="5">5 GHz</option>
-                    <option value="6">6 GHz</option>
-                  </select>
-                  <span>Band</span>
-                </label>
-              </div>
+              <label class="floating-label">
+                <input
+                  type="number"
+                  class="input w-full"
+                  min="-100"
+                  max="-10"
+                  placeholder="Signal (dBm)"
+                  bind:value={signal}
+                />
+                <span>Signal (dBm)</span>
+              </label>
             </div>
           </details>
         {:else}
@@ -340,27 +406,27 @@
       </div>
     </section>
 
-    {#if mine.length}
+    {#if ofSetup.length}
       <section class="card card-border bg-base-100">
         <div class="card-body gap-2 px-2">
-          <h2 class="card-title px-4">Measured on this floor ({mine.length})</h2>
+          <h2 class="card-title px-4">Measured on this floor ({ofSetup.length})</h2>
           <ul class="list max-h-80 overflow-y-auto">
-            {#each mine.toReversed() as s (s.id)}
+            {#each ofSetup.toReversed() as s (s.id)}
               <li class="list-row items-center py-2">
                 <div class="list-col-grow">
-                  <div>{place(s)}</div>
-                  <div class="muted">
-                    {s.down === 0
-                      ? 'No connection'
-                      : `${formatValue(s.down, 'down')} down, ${formatValue(s.up, 'up')} up`}
+                  <div class="flex flex-wrap items-center gap-2">
+                    {place(s)}
+                    {#if s.band}<span class="badge badge-sm">{bandLabel(s.band)}</span>{/if}
                   </div>
+                  <div class="muted">{speeds(s)}</div>
                 </div>
                 <button
-                  class="btn btn-ghost btn-sm text-error"
-                  aria-label="Delete the measurement in {place(s)}"
-                  onclick={() => (home.samples = home.samples.filter((o) => o.id !== s.id))}
+                  class="btn btn-sm"
+                  aria-label="Edit the measurement in {place(s)}"
+                  disabled={!!running}
+                  onclick={() => (openedId = s.id)}
                 >
-                  Delete
+                  Edit
                 </button>
               </li>
             {/each}
@@ -371,6 +437,24 @@
   </div>
 </div>
 
+{#if opened}
+  {const sample = $derived(opened)}
+  <MeasurementDialog
+    {sample}
+    place={place(sample)}
+    bind:band={
+      () => sample.band ?? '',
+      (value) => {
+        if (value) sample.band = value
+        else delete sample.band
+      }
+    }
+    onretest={() => retest(sample)}
+    ondelete={() => remove(sample.id)}
+    onclose={() => (openedId = undefined)}
+  />
+{/if}
+
 <style>
   .todo {
     fill: var(--color-base-100);
@@ -379,6 +463,7 @@
   .done {
     fill: var(--color-primary);
     stroke: var(--color-base-100);
+    cursor: pointer;
   }
   .target {
     fill: var(--color-primary);

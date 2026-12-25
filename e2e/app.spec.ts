@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 
 test.setTimeout(120_000)
@@ -269,6 +270,98 @@ test('maps the best of several setups, and names the winner of each room', async
   await page.getByRole('checkbox', { name: 'Box in the hall' }).uncheck()
   await expect(label).toHaveText(/^Kitchen\d+ Mbps · Current box$/)
   await expect(page.getByRole('checkbox', { name: 'Current box' })).toBeDisabled()
+})
+
+test('compares the bands of one setup, and shows the band of every measurement', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'See an example' }).click()
+  const download = page.waitForEvent('download')
+  await manage(page, 'Export to a file')
+  const home = JSON.parse(await readFile(await (await download).path(), 'utf8'))
+  const [first, second] = home.setups
+  home.name = 'Two bands'
+  home.setups = [first]
+  home.samples = home.samples
+    .filter((s: { setupId: string }) => s.setupId === first.id || s.setupId === second.id)
+    .map((s: { setupId: string }) => ({
+      ...s,
+      setupId: first.id,
+      band: s.setupId === first.id ? '2.4' : '5',
+    }))
+  await page.locator('header input[type=file]').setInputFiles({
+    name: 'two-bands.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(home)),
+  })
+  const heading = (name: string) => page.getByRole('heading', { name, exact: true })
+  await page.getByRole('button', { name: '3. Results' }).click()
+  await expect(heading('2. Current box 5 GHz')).toBeVisible()
+  await expect(heading('Change from 1. Current box 2.4 GHz')).toBeVisible()
+  await expect(heading('Best of Current box 2.4 GHz and Current box 5 GHz')).toBeVisible()
+
+  await page.getByRole('button', { name: '2. Measure' }).click()
+  await expect(page.getByRole('radio', { name: '5 GHz', exact: true })).toBeChecked()
+  const edit = page.getByRole('button', { name: /^Edit the measurement/ })
+  const tags = page.getByRole('listitem').locator('.badge')
+  await expect(tags).toHaveCount(20)
+  await expect(tags.first()).toHaveText('5 GHz')
+  await expect(tags.last()).toHaveText('2.4 GHz')
+  await expect(page.locator('circle.todo')).toHaveCount(0)
+  await page.getByRole('radio', { name: '6 GHz', exact: true }).check()
+  await expect(page.locator('circle.todo')).toHaveCount(10)
+
+  await tapPlan(page, 0.5, 0.5)
+  await page.getByRole('button', { name: 'No connection here' }).click()
+  await expect(tags).toHaveCount(21)
+  await expect(tags.first()).toHaveText('6 GHz')
+  await page.getByRole('button', { name: '3. Results' }).click()
+  await expect(page.getByRole('radio', { name: /Current box 6 GHz/ })).toBeVisible()
+
+  await page.getByRole('button', { name: '2. Measure' }).click()
+  await expect(page.getByRole('radio', { name: '6 GHz', exact: true })).toBeChecked()
+  await edit.first().click()
+  await page.getByRole('dialog').getByLabel('Wi-Fi band').selectOption('5 GHz')
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).first().click()
+  await expect(tags.first()).toHaveText('5 GHz')
+  await page.getByRole('button', { name: '3. Results' }).click()
+  await expect(page.getByRole('radio', { name: /Current box 5 GHz/ })).toBeVisible()
+  await expect(page.getByRole('radio', { name: /Current box 6 GHz/ })).toHaveCount(0)
+})
+
+test('opens a measured spot to test it again or delete it', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto('/')
+  await page.getByRole('button', { name: '2. Measure' }).click()
+  await page.getByRole('radio', { name: '5 GHz', exact: true }).check()
+  await tapPlan(page, 0.5, 0.5)
+  await page.getByRole('button', { name: 'No connection here' }).click()
+  const dialog = page.getByRole('dialog')
+  const spots = page.getByRole('listitem').filter({ hasText: '5 GHz' })
+  await expect(spots).toHaveText([/No connection/])
+
+  await pace(page, 80)
+  await tapPlan(page, 0.51, 0.5)
+  await expect(dialog.getByText('No connection')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Test again' }).click()
+  await page.getByRole('button', { name: 'Cancel test' }).click()
+  await expect(page.getByText('replaces the one of this spot: No connection.')).toBeVisible()
+  await expect(spots).toHaveText([/No connection/])
+
+  await page.getByRole('button', { name: 'Start test' }).click()
+  await expect(page.getByText(/^Saved: ([6-9]\d) Mbps down/)).toBeVisible({ timeout: 60_000 })
+  await expect(spots).toHaveText([/Mbps down/])
+  await expect(page.locator('circle.done')).toHaveCount(1)
+
+  await tapPlan(page, 0.5, 0.5)
+  await expect(dialog.getByText('Download')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Delete' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(spots).toHaveCount(0)
+  await expect(page.locator('circle.done')).toHaveCount(0)
+  await tapPlan(page, 0.5, 0.5)
+  await expect(page.getByRole('button', { name: 'Start test' })).toBeVisible()
+  expect(errors).toEqual([])
 })
 
 test('opens every screen after the connection is lost', async ({ page, context }) => {

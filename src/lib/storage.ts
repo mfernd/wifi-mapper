@@ -1,4 +1,5 @@
 import { openDB } from 'idb'
+import { BANDS } from './bands'
 import type { Home } from './types'
 
 const STORE = 'homes'
@@ -60,6 +61,7 @@ const isSample = (v: unknown) =>
   isText(v.floorId) &&
   isText(v.at) &&
   isPlaced(v) &&
+  isOptional(v.band, (band) => BANDS.some((b) => b === band)) &&
   ['down', 'up', 'latency', 'jitter', 'loaded', 'signal'].every((k) => isOptional(v[k], isNumber))
 
 export function parseHome(json: string): Home {
